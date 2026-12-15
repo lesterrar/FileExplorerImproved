@@ -63,9 +63,9 @@ internal static class Converter
         string ext = Path.GetExtension(path).ToLowerInvariant();
         if (IsImage(path)) return new[] { Target.Pdf, Target.Png, Target.Jpg, Target.Docx, Target.Pptx };
         if (IsText(path)) return new[] { Target.Pdf, Target.Docx, Target.Pptx };
-        if (ext == ".pdf") return new[] { Target.Png, Target.Jpg }; // one picture per page
-        if (ext == ".docx") return new[] { Target.Pdf, Target.Txt };
-        if (ext == ".pptx") return new[] { Target.Pdf };
+        if (ext == ".pdf") return new[] { Target.Png, Target.Jpg, Target.Pptx, Target.Txt }; // pictures: one per page
+        if (ext == ".docx") return new[] { Target.Pdf, Target.Png, Target.Jpg, Target.Txt };
+        if (ext == ".pptx") return new[] { Target.Pdf, Target.Png, Target.Jpg }; // pictures: one per slide
         return Array.Empty<Target>();
     }
 
@@ -73,13 +73,20 @@ internal static class Converter
     /// Throws ArgumentException for a mix that the target cannot hold (PDF needs all pictures or all text).
     public static (List<string> Created, int Skipped) Run(IReadOnlyList<string> sources, Target target, string outDir)
     {
-        // PDFs and Word files are read by Windows' own readers; they don't go through the picture and text path.
-        if (sources.Count > 0 && (target == Target.Png || target == Target.Jpg) && sources.All(p => Ext(p) == ".pdf"))
-            return (sources.SelectMany(p => RenderPdf(p, target, outDir)).ToList(), 0);
+        // PDF, Word and PowerPoint files don't go through the picture and text path.
+        if (sources.Count > 0 && sources.All(p => Ext(p) == ".pdf"))
+        {
+            if (target is Target.Png or Target.Jpg) return (sources.SelectMany(p => RenderPdf(p, target, outDir)).ToList(), 0);
+            if (target == Target.Pptx) return (sources.Select(p => PdfToPptx(p, outDir)).ToList(), 0);
+            if (target == Target.Txt) return (sources.Select(p => PdfToText(p, outDir)).ToList(), 0);
+        }
+        if (sources.Count > 0 && sources.All(p => Ext(p) is ".docx" or ".pptx"))
+        {
+            if (target == Target.Pdf) return (sources.Select(p => OfficeToPdf(p, outDir)).ToList(), 0);
+            if (target is Target.Png or Target.Jpg) return (sources.SelectMany(p => OfficeToPictures(p, target, outDir)).ToList(), 0);
+        }
         if (sources.Count > 0 && target == Target.Txt && sources.All(p => Ext(p) == ".docx"))
             return (sources.Select(p => WordToText(p, outDir)).ToList(), 0);
-        if (sources.Count > 0 && target == Target.Pdf && sources.All(p => Ext(p) is ".docx" or ".pptx"))
-            return (sources.Select(p => OfficeToPdf(p, outDir)).ToList(), 0);
         var items = sources.Where(p => File.Exists(p) && (IsImage(p) || IsText(p))).ToList();
         if (items.Count == 0)
             throw new NotSupportedException("None of the selected items can be converted. Pictures and text files work.");
@@ -205,6 +212,107 @@ internal static class Converter
         thread.Join();
         if (error != null) throw new IOException($"Office could not export {Path.GetFileName(src)} to PDF. {error.Message}", error);
         return pdf;
+    }
+
+    // Runs work against an Office application on its own single-threaded thread, then quits it.
+    static void RunOffice(string progId, string appName, Action<dynamic> work)
+    {
+        var type = Type.GetTypeFromProgID(progId) ?? throw new NotSupportedException($"This needs {appName} installed.");
+        Exception error = null;
+        var thread = new Thread(() =>
+        {
+            dynamic app = null;
+            try
+            {
+                app = Activator.CreateInstance(type);
+                work(app);
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
+            finally
+            {
+                try { app?.Quit(); } catch { /* Office already closed */ }
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (error != null) throw new IOException($"{appName} could not convert the file. {error.Message}", error);
+    }
+
+    // PDF to text: Word opens the PDF as an editable document and saves it as plain text.
+    static string PdfToText(string pdfPath, string outDir)
+    {
+        string txt = Unique(outDir, Path.GetFileNameWithoutExtension(pdfPath) + ".txt");
+        RunOffice("Word.Application", "Microsoft Word", app =>
+        {
+            app.Visible = false;
+            app.DisplayAlerts = 0;
+            dynamic doc = app.Documents.Open(pdfPath, ReadOnly: true, AddToRecentFiles: false, ConfirmConversions: false);
+            doc.SaveAs2(txt, 2); // wdFormatText
+            doc.Close(false);
+        });
+        return txt;
+    }
+
+    // PDF to PowerPoint: each page is rendered as a picture and placed, centred and scaled, on its own slide.
+    static string PdfToPptx(string pdfPath, string outDir)
+    {
+        string pptx = Unique(outDir, Path.GetFileNameWithoutExtension(pdfPath) + ".pptx");
+        var pages = Task.Run(() => DocPreview.PdfPages(pdfPath, 1600)).GetAwaiter().GetResult();
+        string tmp = Path.Combine(Path.GetTempPath(), "FileExpImproved", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            var files = new List<string>();
+            var sizes = new List<(int W, int H)>();
+            for (int i = 0; i < pages.Count; i++)
+            {
+                string f = Path.Combine(tmp, $"page{i + 1}.png");
+                File.WriteAllBytes(f, pages[i]);
+                files.Add(f);
+                using var ms = new MemoryStream(pages[i]);
+                var frame = BitmapDecoder.Create(ms, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames[0];
+                sizes.Add((frame.PixelWidth, frame.PixelHeight));
+            }
+            RunOffice("PowerPoint.Application", "Microsoft PowerPoint", app =>
+            {
+                dynamic pres = app.Presentations.Add(0); // no window
+                double slideW = pres.PageSetup.SlideWidth, slideH = pres.PageSetup.SlideHeight;
+                for (int i = 0; i < files.Count; i++)
+                {
+                    dynamic slide = pres.Slides.Add(i + 1, 12); // ppLayoutBlank
+                    double scale = Math.Min(slideW / sizes[i].W, slideH / sizes[i].H);
+                    double w = sizes[i].W * scale, h = sizes[i].H * scale;
+                    slide.Shapes.AddPicture(files[i], 0, -1, (slideW - w) / 2, (slideH - h) / 2, w, h);
+                }
+                pres.SaveAs(pptx, 24); // ppSaveAsOpenXMLPresentation
+                pres.Close();
+            });
+        }
+        finally
+        {
+            Directory.Delete(tmp, true);
+        }
+        return pptx;
+    }
+
+    // Word or PowerPoint to pictures: export to PDF in a temporary folder, then render each page.
+    static List<string> OfficeToPictures(string src, Target target, string outDir)
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), "FileExpImproved", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            string pdf = OfficeToPdf(src, tmp);
+            return RenderPdf(pdf, target, outDir);
+        }
+        finally
+        {
+            Directory.Delete(tmp, true);
+        }
     }
 
     /// A free file name in dir: "name.ext", then "name (2).ext", and so on. Never overwrites.

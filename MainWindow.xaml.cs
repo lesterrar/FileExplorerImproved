@@ -1407,6 +1407,10 @@ public partial class MainWindow : Window
     {
         var files = SelectedPaths().Where(p => !Directory.Exists(p)).ToList();
         if (files.Count == 0) return new List<Converter.Target>();
+        // PDF, Word and PowerPoint files are converted one kind at a time; pictures and text may be mixed.
+        bool document = files.Any(f => Converter.TargetsFor(f).Length > 0 && !Converter.IsImage(f) && !Converter.IsText(f));
+        if (document && files.Select(f => Path.GetExtension(f).ToLowerInvariant()).Distinct().Count() > 1)
+            return new List<Converter.Target>();
         IEnumerable<Converter.Target> fits = Converter.TargetsFor(files[0]);
         foreach (var f in files.Skip(1)) fits = fits.Intersect(Converter.TargetsFor(f));
         // A PDF holds only pictures or only text, so a mixed selection can't become one.

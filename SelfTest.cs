@@ -338,6 +338,22 @@ internal static class SelfTest
                     Check("pptx file to pdf (Office)", slidePdf.Count == 1 && isPdf(slidePdf[0]));
                 }
                 else Check("pptx file to pdf (PowerPoint not installed, skipped)", true);
+                // PDF and Office files to pictures, text and PowerPoint.
+                var (pdfTxt, _) = Converter.Run(new List<string> { pdf[0] }, Converter.Target.Txt, outDir);
+                if (Type.GetTypeFromProgID("Word.Application") != null)
+                    Check("pdf file to text (Office)", pdfTxt.Count == 1 && File.ReadAllText(pdfTxt[0]).Contains("line 1"));
+                else Check("pdf file to text (Word not installed, skipped)", true);
+                var (pdfSlides, _) = Converter.Run(new List<string> { pdf[0] }, Converter.Target.Pptx, outDir);
+                if (Type.GetTypeFromProgID("PowerPoint.Application") != null)
+                {
+                    using var pz = System.IO.Compression.ZipFile.OpenRead(pdfSlides[0]);
+                    Check("pdf file to powerpoint (Office)", pz.Entries.Any(e => e.FullName.StartsWith("ppt/media/")) && pz.GetEntry("ppt/slides/slide2.xml") != null);
+                }
+                else Check("pdf file to powerpoint (PowerPoint not installed, skipped)", true);
+                var (pptxPng, _) = Converter.Run(new List<string> { pptx[0] }, Converter.Target.Png, outDir);
+                if (Type.GetTypeFromProgID("PowerPoint.Application") != null)
+                    Check("pptx file to png (Office)", pptxPng.Count >= 1 && File.ReadAllBytes(pptxPng[0]).Take(4).SequenceEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47 }));
+                else Check("pptx file to png (PowerPoint not installed, skipped)", true);
 
                 // Optional: keep copies of the outputs so an outside tool can open them (set FE_VERIFY_DIR).
                 string verifyDir = Environment.GetEnvironmentVariable("FE_VERIFY_DIR");
