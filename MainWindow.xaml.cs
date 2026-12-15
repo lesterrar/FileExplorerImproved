@@ -71,6 +71,12 @@ public partial class MainWindow : Window
         };
         DetailsList.ContextMenu = BuildMenu();
         IconList.ContextMenu = BuildMenu();
+        // Mouse side buttons: XButton1 = back, XButton2 = forward (the same as Alt+Left / Alt+Right).
+        PreviewMouseDown += (_, e) =>
+        {
+            if (e.ChangedButton == MouseButton.XButton1) { GoBack(); e.Handled = true; }
+            else if (e.ChangedButton == MouseButton.XButton2) { GoForward(); e.Handled = true; }
+        };
         foreach (var list in new[] { DetailsList, IconList })
             list.PreviewMouseRightButtonDown += (s, e) => SelectUnderMouse((ListView)s, e.GetPosition((ListView)s));
         BuildSidebar();
@@ -172,10 +178,10 @@ public partial class MainWindow : Window
         t.Forward = _forward;
     }
 
-    async Task NewTab()
+    async Task NewTab(string path = null)
     {
         SaveTab();
-        _tabs.Add(new TabState { Path = _current });
+        _tabs.Add(new TabState { Path = path ?? _current });
         await SwitchTab(_tabs.Count - 1);
     }
 
@@ -1085,6 +1091,43 @@ public partial class MainWindow : Window
         }
     }
 
+    // Windows' own "Open with" chooser for one file on disk.
+    void OpenWith(string path)
+    {
+        if (ZipBrowse.IsZipPath(path) || FtpPath.IsFtp(path) || Directory.Exists(path)) { SetStatus("Open with works on files on disk."); return; }
+        Process.Start("rundll32.exe", $"shell32.dll,OpenAs_RunDLL \"{path}\"");
+    }
+
+    // Writes a .lnk to the target in folder, named like Windows does ("name - Shortcut.lnk").
+    void CreateShortcut(string target, string folder)
+    {
+        if (ZipBrowse.IsZipPath(target) || FtpPath.IsFtp(target) || string.IsNullOrEmpty(folder)) { SetStatus("Shortcuts work on files on disk."); return; }
+        try
+        {
+            string stem = Path.GetFileNameWithoutExtension(target);
+            string lnk = Path.Combine(folder, stem + " - Shortcut.lnk");
+            for (int n = 2; File.Exists(lnk); n++) lnk = Path.Combine(folder, $"{stem} - Shortcut ({n}).lnk");
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            dynamic sc = shell.CreateShortcut(lnk);
+            sc.TargetPath = target;
+            sc.WorkingDirectory = Path.GetDirectoryName(target);
+            sc.Save();
+            SetStatus($"Created shortcut {Path.GetFileName(lnk)}.");
+            if (folder == _current) Refresh();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            SetStatus("Could not create shortcut.");
+            ThemedDialog.Info(this, "Shortcut", $"Could not create the shortcut.\n\n{ex.Message}");
+        }
+    }
+
+    void EditInNotepad(string path)
+    {
+        if (ZipBrowse.IsZipPath(path) || FtpPath.IsFtp(path) || Directory.Exists(path)) { SetStatus("Edit in Notepad works on files on disk."); return; }
+        Process.Start("notepad.exe", $"\"{path}\"");
+    }
+
     void Reveal(string path)
     {
         if (ZipBrowse.IsZipPath(path)) path = ZipBrowse.Split(path).Archive; // show the .zip itself
@@ -1601,6 +1644,8 @@ public partial class MainWindow : Window
             return item;
         }
         Add("Open", OpenSelected, "Enter");
+        Add("Open with...", () => { var p = SelectedPaths(); if (p.Count > 0) OpenWith(p[0]); });
+        Add("Edit in Notepad", () => { var p = SelectedPaths(); if (p.Count > 0) EditInNotepad(p[0]); });
         menu.Items.Add(new Separator());
         Add("Cut", () => CopyOrCut(true), "Ctrl+X");
         Add("Copy", () => CopyOrCut(false), "Ctrl+C");
@@ -1613,6 +1658,11 @@ public partial class MainWindow : Window
             ? "Delete from FTP server (permanent)\tDelete"
             : "Move to Recycle Bin\tDelete";
         Add("Show in Explorer", () => { var p = SelectedPaths(); if (p.Count > 0) Reveal(p[0]); });
+        Add("Compress to zip", ZipSelected);
+        Add("Open in new tab", () => { var p = SelectedPaths(); if (p.Count > 0 && Directory.Exists(p[0]) && !FtpPath.IsFtp(p[0]) && !ZipBrowse.IsZipPath(p[0])) _ = NewTab(p[0]); });
+        Add("Open in new window", () => { var p = SelectedPaths(); if (p.Count > 0 && Directory.Exists(p[0]) && !FtpPath.IsFtp(p[0]) && !ZipBrowse.IsZipPath(p[0])) Process.Start(Environment.ProcessPath, $"\"{p[0]}\""); });
+        Add("Create shortcut", () => { var p = SelectedPaths(); if (p.Count > 0) CreateShortcut(p[0], Path.GetDirectoryName(p[0])); });
+        Add("Send to Desktop (shortcut)", () => { var p = SelectedPaths(); if (p.Count > 0) CreateShortcut(p[0], Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)); });
         Add("Copy path", () => { var p = SelectedPaths(); if (p.Count > 0) Clipboard.SetText(p[0]); });
         Add("Properties", () => { var p = SelectedPaths(); if (p.Count > 0) Properties(p[0]); });
         menu.Items.Add(new Separator());

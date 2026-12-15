@@ -207,6 +207,28 @@ internal static class Native
         return SHFileOperationW(ref op) == 0 && !op.fAnyOperationsAborted;
     }
 
+    /// Restores items from the Recycle Bin to where they were deleted from. Returns how many were restored.
+    /// Items are matched by their original full path, so other items in the bin are left alone.
+    public static int RestoreFromRecycleBin(IReadOnlyList<string> originals)
+    {
+        var shellType = System.Type.GetTypeFromProgID("Shell.Application");
+        if (shellType == null) return 0;
+        var wanted = new System.Collections.Generic.HashSet<string>(originals, System.StringComparer.OrdinalIgnoreCase);
+        dynamic shell = System.Activator.CreateInstance(shellType);
+        dynamic bin = shell.Namespace(10); // CSIDL_BITBUCKET: the Recycle Bin
+        dynamic items = bin.Items();
+        int restored = 0;
+        for (int i = 0; i < items.Count; i++)
+        {
+            dynamic item = items.Item(i);
+            string original = System.IO.Path.Combine((string)bin.GetDetailsOf(item, 1), (string)item.Name); // column 1: original location
+            if (!wanted.Contains(original)) continue;
+            item.InvokeVerb("Restore");
+            restored++;
+        }
+        return restored;
+    }
+
     /// Move to the Recycle Bin (undoable by the user from the Recycle Bin).
     public static bool Recycle(IntPtr owner, IReadOnlyList<string> paths)
     {

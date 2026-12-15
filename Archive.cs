@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Threading;
 
 namespace FileExpImproved;
 
@@ -9,7 +10,8 @@ namespace FileExpImproved;
 internal static class Archive
 {
     /// Zips the given files and folders into one new .zip in outDir and returns its path. Never overwrites.
-    public static string Zip(IReadOnlyList<string> paths, string outDir)
+    /// progress receives the number of files added so far; cancelling stops at the next file and removes the partial zip.
+    public static string Zip(IReadOnlyList<string> paths, string outDir, IProgress<int> progress = null, CancellationToken ct = default)
     {
         if (paths.Count == 0) throw new ArgumentException("Nothing to zip.");
         string stem = paths.Count == 1 ? NameOf(paths[0]) : "Archive";
@@ -17,14 +19,16 @@ internal static class Archive
         try
         {
             using var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create);
+            var counter = new Counter { Progress = progress, Token = ct };
             // One folder: its contents go in at the top, so unzipping gives back that folder without a second copy of it.
-            if (paths.Count == 1 && Directory.Exists(paths[0])) AddContents(zip, paths[0], "");
+            if (paths.Count == 1 && Directory.Exists(paths[0])) AddContents(zip, paths[0], "", counter);
             else
             {
                 foreach (string p in paths)
                 {
-                    if (Directory.Exists(p)) AddFolder(zip, p, NameOf(p));
-                    else if (File.Exists(p)) zip.CreateEntryFromFile(p, Path.GetFileName(p), CompressionLevel.Optimal);
+                    ct.ThrowIfCancellationRequested();
+                    if (Directory.Exists(p)) AddFolder(zip, p, NameOf(p), counter);
+                    else if (File.Exists(p)) { zip.CreateEntryFromFile(p, Path.GetFileName(p), CompressionLevel.Optimal); counter.Add(); }
                 }
             }
         }
@@ -75,18 +79,31 @@ internal static class Archive
     }
 
     // Adds a folder under its own name, followed by everything inside it. Entry names use '/'.
-    static void AddFolder(ZipArchive zip, string folder, string entryName)
+    static void AddFolder(ZipArchive zip, string folder, string entryName, Counter counter)
     {
         zip.CreateEntry(entryName + "/");
-        AddContents(zip, folder, entryName + "/");
+        AddContents(zip, folder, entryName + "/", counter);
     }
 
     // Adds every file and sub-folder of folder under the entry prefix (which is "" or ends with '/').
-    static void AddContents(ZipArchive zip, string folder, string prefix)
+    static void AddContents(ZipArchive zip, string folder, string prefix, Counter counter)
     {
         foreach (string file in Directory.GetFiles(folder))
+        {
+            counter.Token.ThrowIfCancellationRequested();
             zip.CreateEntryFromFile(file, prefix + Path.GetFileName(file), CompressionLevel.Optimal);
+            counter.Add();
+        }
         foreach (string sub in Directory.GetDirectories(folder))
-            AddFolder(zip, sub, prefix + Path.GetFileName(sub));
+            AddFolder(zip, sub, prefix + Path.GetFileName(sub), counter);
+    }
+
+    // Counts files added and reports progress; carries the cancellation token down the recursion.
+    sealed class Counter
+    {
+        public IProgress<int> Progress;
+        public CancellationToken Token;
+        int _n;
+        public void Add() => Progress?.Report(++_n);
     }
 }
