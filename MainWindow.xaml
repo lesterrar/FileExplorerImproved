@@ -1,0 +1,469 @@
+<Window x:Class="FileExpImproved.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:FileExpImproved"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="File Exp Improved" Width="1200" Height="760" MinWidth="760" WindowStyle="None"
+        Background="{DynamicResource WinBg}" Foreground="{DynamicResource TextFg}" FontSize="13"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        PreviewKeyDown="Window_PreviewKeyDown" PreviewKeyUp="Window_PreviewKeyUp"
+        PreviewMouseMove="Window_PreviewMouseMove" PreviewMouseLeftButtonDown="Window_PreviewMouseLeftButtonDown"
+        PreviewMouseRightButtonDown="Window_PreviewMouseRightButtonDown" AllowDrop="True"
+        DragOver="Window_DragOver" Drop="Window_Drop">
+  <!-- Custom title bar: tabs and window buttons sit in the caption row, as in the system file explorer -->
+  <shell:WindowChrome.WindowChrome>
+    <shell:WindowChrome CaptionHeight="38" ResizeBorderThickness="6" GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
+  </shell:WindowChrome.WindowChrome>
+  <Window.Resources>
+    <local:NullToVisible x:Key="NullToVisible"/>
+    <!-- A browser-style tab: rounded top, filled in the window color when selected -->
+    <Style x:Key="TabToggle" TargetType="ToggleButton">
+      <Setter Property="Foreground" Value="{DynamicResource TextFg}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Padding" Value="12,5,8,5"/>
+      <Setter Property="Margin" Value="6,0,0,0"/>
+      <Setter Property="MaxWidth" Value="220"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyFocus}"/>
+      <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8,8,0,0" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource WinBg}"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- Window buttons in the caption row. Close turns red on hover, as in Windows. -->
+    <Style x:Key="CaptionBtn" TargetType="Button">
+      <Setter Property="Width" Value="46"/>
+      <Setter Property="Height" Value="38"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFg}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Margin" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="CloseCaptionBtn" TargetType="Button" BasedOn="{StaticResource CaptionBtn}">
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="#C42B1C"/>
+          <Setter Property="Foreground" Value="White"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <!-- Theme brushes. MainWindow.ApplyTheme replaces these values when the user switches light and dark. -->
+    <SolidColorBrush x:Key="WinBg" Color="#1B1D22"/>
+    <SolidColorBrush x:Key="PanelBg" Color="#23262D"/>
+    <SolidColorBrush x:Key="FieldBg" Color="#1B1D22"/>
+    <SolidColorBrush x:Key="TextFg" Color="#E6E8EE"/>
+    <SolidColorBrush x:Key="MutedFg" Color="#8B93A3"/>
+    <SolidColorBrush x:Key="BorderFg" Color="#343843"/>
+    <SolidColorBrush x:Key="HoverBg" Color="#2E323B"/>
+    <SolidColorBrush x:Key="SelectedBg" Color="#2D4A7A"/>
+    <SolidColorBrush x:Key="FocusFg" Color="#6AA5FF"/>
+    <SolidColorBrush x:Key="DisabledFg" Color="#6B7280"/>
+    <!-- Visible keyboard focus ring (WCAG 2.4.7): accent outline on every focused control -->
+    <Style x:Key="KeyFocus">
+      <Setter Property="Control.Template">
+        <Setter.Value>
+          <ControlTemplate>
+            <Rectangle Stroke="{DynamicResource FocusFg}" StrokeThickness="2" RadiusX="4" RadiusY="4" Margin="1" SnapsToDevicePixels="True"/>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="Button">
+      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="Margin" Value="2,0"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFg}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyFocus}"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="{DynamicResource HoverBg}"/>
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Foreground" Value="{DynamicResource DisabledFg}"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <!-- Own template, so the checked and hover colors come from the theme. The default template used the system accent,
+         which gave light text on a pale background. -->
+    <Style TargetType="ToggleButton">
+      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="Margin" Value="2,0"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFg}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyFocus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SelectedBg}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource DisabledFg}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- Dropdown in the theme colors. The popup opens without animation. -->
+    <Style TargetType="ComboBox">
+      <Setter Property="Background" Value="{DynamicResource FieldBg}"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFg}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderFg}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="8,3,0,3"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyFocus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid>
+              <ToggleButton x:Name="DropBtn" Focusable="False" ClickMode="Press" Background="Transparent" BorderThickness="0"
+                            IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="5"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                      <Path x:Name="Arrow" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,9,0"
+                            Data="M 0 0 L 4 4 L 8 0" Stroke="{DynamicResource MutedFg}" StrokeThickness="1.6"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource FocusFg}"/>
+                      </Trigger>
+                      <Trigger Property="IsChecked" Value="True">
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource FocusFg}"/>
+                        <Setter TargetName="Arrow" Property="Data" Value="M 0 4 L 4 0 L 8 4"/>
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter IsHitTestVisible="False" Content="{TemplateBinding SelectionBoxItem}"
+                                ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                Margin="{TemplateBinding Padding}" VerticalAlignment="Center" HorizontalAlignment="Left"
+                                TextBlock.Foreground="{TemplateBinding Foreground}"/>
+              <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom"
+                     AllowsTransparency="True" Focusable="False" PopupAnimation="None"
+                     MinWidth="{TemplateBinding ActualWidth}">
+                <Border Background="{DynamicResource PanelBg}" BorderBrush="{DynamicResource BorderFg}" BorderThickness="1"
+                        CornerRadius="6" Padding="4" Margin="0,4,0,0">
+                  <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                </Border>
+              </Popup>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Padding" Value="10,6"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFg}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyFocus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBoxItem">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsHighlighted" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}"/>
+              </Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SelectedBg}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ListBoxItem">
+      <Setter Property="Padding" Value="8,5"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFg}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyFocus}"/>
+    </Style>
+    <Style x:Key="Header" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource MutedFg}"/>
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Margin" Value="10,12,0,4"/>
+    </Style>
+    <Style TargetType="ListView">
+      <Setter Property="Background" Value="{DynamicResource WinBg}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="AllowDrop" Value="True"/>
+      <Setter Property="SelectionMode" Value="Extended"/>
+      <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+      <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+      <Setter Property="ScrollViewer.IsDeferredScrollingEnabled" Value="True"/>
+    </Style>
+    <Style TargetType="GridViewColumnHeader">
+      <EventSetter Event="Click" Handler="Header_Click"/>
+      <Setter Property="HorizontalContentAlignment" Value="Left"/>
+      <Setter Property="Background" Value="{DynamicResource PanelBg}"/>
+      <Setter Property="Foreground" Value="{DynamicResource MutedFg}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Padding" Value="8,4"/>
+    </Style>
+    <!-- Rows use the theme for hover and selection. The default template paints the Windows accent instead. -->
+    <Style TargetType="ListViewItem">
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFg}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyFocus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListViewItem">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" SnapsToDevicePixels="True">
+              <GridViewRowPresenter Content="{TemplateBinding Content}"
+                                    Columns="{Binding View.Columns, ElementName=DetailsList}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}"/>
+              </Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SelectedBg}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource DisabledFg}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="IconItem" TargetType="ListViewItem">
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFg}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyFocus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListViewItem">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="4" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}"/>
+              </Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SelectedBg}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+
+  <Grid>
+  <DockPanel>
+    <!-- Tab bar: one button per tab, close button, new-tab button -->
+    <!-- Title row: app icon, tabs, and window buttons. Empty space in it drags the window. -->
+    <DockPanel DockPanel.Dock="Top" Height="38" Background="{DynamicResource PanelBg}">
+      <!-- Right-docked items stack from the edge inward, so Close comes first to sit at the far right -->
+      <Button DockPanel.Dock="Right" Style="{StaticResource CloseCaptionBtn}" Content="&#xE8BB;" FontFamily="Segoe MDL2 Assets"
+              ToolTip="Close" AutomationProperties.Name="Close" Click="Close_Click"/>
+      <Button DockPanel.Dock="Right" Style="{StaticResource CaptionBtn}" Content="&#xE922;" FontFamily="Segoe MDL2 Assets"
+              ToolTip="Maximize" AutomationProperties.Name="Maximize" Click="Max_Click"/>
+      <Button DockPanel.Dock="Right" Style="{StaticResource CaptionBtn}" Content="&#xE921;" FontFamily="Segoe MDL2 Assets"
+              ToolTip="Minimize" AutomationProperties.Name="Minimize" Click="Min_Click"/>
+      <Image Source="{Binding Icon, RelativeSource={RelativeSource AncestorType=Window}}" Width="16" Height="16"
+             DockPanel.Dock="Left" Margin="12,0,6,0" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
+      <StackPanel x:Name="TabBar" Orientation="Horizontal" VerticalAlignment="Bottom"/>
+    </DockPanel>
+
+    <!-- Toolbar: every icon-only control has a screen-reader name (AutomationProperties.Name) and a tooltip -->
+    <Border DockPanel.Dock="Top" Background="{DynamicResource PanelBg}" Padding="6,4"
+            BorderBrush="{DynamicResource FocusFg}" BorderThickness="0,0,0,1">
+      <DockPanel>
+        <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+          <Button x:Name="BackBtn" Content="←" ToolTip="Back (Alt+Left)" AutomationProperties.Name="Back" Click="Back_Click"/>
+          <Button x:Name="FwdBtn" Content="→" ToolTip="Forward (Alt+Right)" AutomationProperties.Name="Forward" Click="Forward_Click"/>
+          <Button x:Name="UpBtn" Content="↑" ToolTip="Up one folder (Backspace)" AutomationProperties.Name="Up one folder" Click="Up_Click"/>
+          <Button Content="⟳" ToolTip="Refresh (F5)" AutomationProperties.Name="Refresh" Click="Refresh_Click"/>
+          <Button Content="PDF" ToolTip="Convert selected pictures to a PDF file" AutomationProperties.Name="Convert selected pictures to PDF" Click="ConvertPdf_Click"/>
+          <Button Content="FTP" ToolTip="Connect to an FTP server" AutomationProperties.Name="Connect to FTP server" Click="Ftp_Click"/>
+        </StackPanel>
+        <TextBox x:Name="Filter" DockPanel.Dock="Right" Width="240" Margin="8,0,0,0" Padding="6,3"
+                 Background="{DynamicResource FieldBg}" Foreground="{DynamicResource TextFg}" BorderBrush="{DynamicResource BorderFg}"
+                 ToolTip="Filter this folder (Ctrl+F). Press Enter to search subfolders." VerticalContentAlignment="Center"
+                 AutomationProperties.Name="Filter this folder"
+                 TextChanged="Filter_TextChanged" KeyDown="Filter_KeyDown"/>
+        <Grid Margin="8,0,8,0">
+          <Border x:Name="CrumbBorder" Background="{DynamicResource FieldBg}" CornerRadius="6" Padding="6,3"
+                  MouseLeftButtonDown="Crumbs_Click" Cursor="IBeam" ToolTip="Click to type a path (Ctrl+L)"
+                  AutomationProperties.Name="Current path">
+            <StackPanel x:Name="Crumbs" Orientation="Horizontal"/>
+          </Border>
+          <TextBox x:Name="Address" Visibility="Collapsed" Padding="6,3" Background="{DynamicResource FieldBg}"
+                   Foreground="{DynamicResource TextFg}" BorderBrush="{DynamicResource BorderFg}" VerticalContentAlignment="Center"
+                   AutomationProperties.Name="Type a path"
+                   KeyDown="Address_KeyDown" LostFocus="Address_LostFocus"/>
+        </Grid>
+      </DockPanel>
+    </Border>
+
+    <!-- Second toolbar row: view, panes and theme. Kept apart so the address bar and search never get cut off. -->
+    <Border DockPanel.Dock="Top" Background="{DynamicResource PanelBg}" Padding="6,2,6,4"
+            BorderBrush="{DynamicResource FocusFg}" BorderThickness="0,0,0,1">
+      <DockPanel>
+        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+          <ToggleButton x:Name="HiddenToggle" Content="Hidden" ToolTip="Show hidden files" AutomationProperties.Name="Show hidden files" Click="Hidden_Click"/>
+          <ToggleButton x:Name="PreviewToggle" Content="Preview" IsChecked="True" ToolTip="Show preview pane" AutomationProperties.Name="Show preview pane" Click="Preview_Click"/>
+          <ToggleButton x:Name="PinToggle" Content="Pin on top" ToolTip="Keep this window above other windows" AutomationProperties.Name="Keep window on top" Click="Pin_Click"/>
+          <Button x:Name="ThemeBtn" Content="Theme" ToolTip="Change color theme. Hold Q and choose Theme for the full list." Click="Theme_Click"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="View:" VerticalAlignment="Center" Margin="2,0,6,0" Foreground="{DynamicResource TextFg}"/>
+          <ComboBox x:Name="ViewCombo" Width="150" Margin="2,0,8,0" SelectionChanged="ViewCombo_SelectionChanged"
+                    ToolTip="Choose how files are shown" AutomationProperties.Name="View">
+            <ComboBoxItem Content="Details" Tag="0" IsSelected="True"/>
+            <ComboBoxItem Content="Small icons" Tag="1"/>
+            <ComboBoxItem Content="Large icons" Tag="2"/>
+            <ComboBoxItem Content="Extra large icons" Tag="3"/>
+          </ComboBox>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- Status bar -->
+    <Border DockPanel.Dock="Bottom" Background="{DynamicResource PanelBg}" Padding="10,4">
+      <TextBlock x:Name="StatusText" Foreground="{DynamicResource MutedFg}" AutomationProperties.LiveSetting="Polite"/>
+    </Border>
+
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="200"/>
+        <ColumnDefinition Width="5"/>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="5"/>
+        <ColumnDefinition x:Name="PreviewCol" Width="300"/>
+      </Grid.ColumnDefinitions>
+
+      <!-- Sidebar -->
+      <ListBox x:Name="Side" Grid.Column="0" Background="{DynamicResource WinBg}" BorderThickness="0"
+               SelectionChanged="Side_SelectionChanged" Foreground="{DynamicResource TextFg}"
+               AutomationProperties.Name="Places"/>
+      <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="{DynamicResource PanelBg}"/>
+
+      <!-- Main: details view and icon view share one sorted, filtered collection -->
+      <Grid Grid.Column="2">
+        <ListView x:Name="DetailsList" SelectionChanged="List_SelectionChanged"
+                  AutomationProperties.Name="Files and folders"
+                  MouseDoubleClick="List_DoubleClick" KeyDown="List_KeyDown"
+                  PreviewMouseLeftButtonDown="List_PreviewMouseDown" PreviewMouseMove="List_PreviewMouseMove"
+                  DragOver="List_DragOver" Drop="List_Drop">
+          <ListView.View>
+            <GridView>
+              <GridViewColumn Header="Name" Width="380">
+                <GridViewColumn.CellTemplate>
+                  <DataTemplate>
+                    <StackPanel Orientation="Horizontal">
+                      <Image Source="{Binding Icon}" Width="16" Height="16" Margin="6,0,8,0" AutomationProperties.Name="{Binding Name}"/>
+                      <TextBlock Text="{Binding Name}" VerticalAlignment="Center"/>
+                      <TextBlock Text="{Binding Location}" Foreground="{DynamicResource MutedFg}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                  </DataTemplate>
+                </GridViewColumn.CellTemplate>
+              </GridViewColumn>
+              <GridViewColumn Header="Modified" Width="170" DisplayMemberBinding="{Binding ModifiedText}"/>
+              <GridViewColumn Header="Type" Width="160" DisplayMemberBinding="{Binding TypeName}"/>
+              <GridViewColumn Header="Size" Width="100" DisplayMemberBinding="{Binding SizeText}"/>
+            </GridView>
+          </ListView.View>
+        </ListView>
+
+        <ListView x:Name="IconList" Visibility="Collapsed" SelectionChanged="List_SelectionChanged" ItemContainerStyle="{StaticResource IconItem}"
+                  VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                  AutomationProperties.Name="Files and folders"
+                  MouseDoubleClick="List_DoubleClick" KeyDown="List_KeyDown"
+                  PreviewMouseLeftButtonDown="List_PreviewMouseDown" PreviewMouseMove="List_PreviewMouseMove"
+                  DragOver="List_DragOver" Drop="List_Drop">
+          <ListView.ItemsPanel>
+            <ItemsPanelTemplate>
+              <local:VirtualizingWrapPanel ItemWidth="{DynamicResource CellW}" ItemHeight="{DynamicResource CellH}"/>
+            </ItemsPanelTemplate>
+          </ListView.ItemsPanel>
+          <ListView.ItemTemplate>
+            <DataTemplate>
+              <StackPanel Width="{DynamicResource CellInner}" Margin="4" HorizontalAlignment="Center">
+                <Grid Width="{DynamicResource ThumbPx}" Height="{DynamicResource ThumbPx}" HorizontalAlignment="Center">
+                  <Image Source="{Binding Thumb}" Stretch="Uniform" AutomationProperties.Name="{Binding Name}"/>
+                  <Image Source="{Binding Icon}" Width="{DynamicResource IconPx}" Height="{DynamicResource IconPx}" Visibility="{Binding Thumb, Converter={StaticResource NullToVisible}}"/>
+                </Grid>
+                <TextBlock Text="{Binding Name}" TextAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+              </StackPanel>
+            </DataTemplate>
+          </ListView.ItemTemplate>
+        </ListView>
+      </Grid>
+
+      <!-- Drag to resize the preview pane -->
+      <GridSplitter x:Name="PreviewSplit" Grid.Column="3" HorizontalAlignment="Stretch" Background="{DynamicResource PanelBg}"
+                    AutomationProperties.Name="Resize preview pane"/>
+
+      <!-- Preview pane -->
+      <Border Grid.Column="4" Background="{DynamicResource PanelBg}" Padding="10" AutomationProperties.Name="Preview">
+        <DockPanel>
+          <TextBlock x:Name="PreviewMeta" DockPanel.Dock="Bottom" TextWrapping="Wrap" Foreground="{DynamicResource MutedFg}" Margin="0,8,0,0"/>
+          <Grid>
+            <Image x:Name="PreviewImage" Stretch="Uniform" Visibility="Collapsed" AutomationProperties.Name="Picture preview"/>
+            <TextBox x:Name="PreviewText" IsReadOnly="True" FontFamily="Consolas" Visibility="Collapsed"
+                     TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="{DynamicResource FieldBg}"
+                     Foreground="{DynamicResource TextFg}" BorderThickness="0" AutomationProperties.Name="Text preview"/>
+            <TextBlock x:Name="PreviewMsg" TextWrapping="Wrap" TextAlignment="Center"
+                       VerticalAlignment="Center" Foreground="{DynamicResource MutedFg}"/>
+          </Grid>
+        </DockPanel>
+      </Border>
+    </Grid>
+  </DockPanel>
+    <!-- Action wheel (hold Q): drawn over the window, ignores the mouse so the window handles clicks -->
+    <local:RadialWheel x:Name="Wheel" Visibility="Collapsed" IsHitTestVisible="False"/>
+  </Grid>
+</Window>
