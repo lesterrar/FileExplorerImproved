@@ -373,7 +373,14 @@
 
     <!-- Status bar -->
     <Border DockPanel.Dock="Bottom" Background="{DynamicResource PanelBg}" Padding="10,4">
-      <TextBlock x:Name="StatusText" Foreground="{DynamicResource MutedFg}" AutomationProperties.LiveSetting="Polite"/>
+      <DockPanel>
+        <Button x:Name="JobCancel" DockPanel.Dock="Right" Content="Cancel" Padding="10,0" Margin="8,0,0,0"
+                Visibility="Collapsed" Click="JobCancel_Click" AutomationProperties.Name="Cancel the running job"/>
+        <ProgressBar x:Name="JobBar" DockPanel.Dock="Right" Width="160" Height="8" Margin="8,0,0,0"
+                     IsIndeterminate="True" Visibility="Collapsed"/>
+        <TextBlock x:Name="StatusText" Foreground="{DynamicResource MutedFg}" AutomationProperties.LiveSetting="Polite"
+                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+      </DockPanel>
     </Border>
 
     <Grid>
@@ -451,8 +458,26 @@
       <Border Grid.Column="4" Background="{DynamicResource PanelBg}" Padding="10" AutomationProperties.Name="Preview">
         <DockPanel>
           <TextBlock x:Name="PreviewMeta" DockPanel.Dock="Bottom" TextWrapping="Wrap" Foreground="{DynamicResource MutedFg}" Margin="0,8,0,0"/>
+          <!-- Viewer controls: page, zoom, rotate and media. Each group shows only for the kind of file open. -->
+          <WrapPanel x:Name="ViewerBar" DockPanel.Dock="Bottom" HorizontalAlignment="Center" Margin="0,8,0,0" Visibility="Collapsed">
+            <Button x:Name="PrevPageBtn" Content="Previous page" Margin="2" Padding="8,2" Click="PrevPage_Click" AutomationProperties.Name="Previous page"/>
+            <TextBlock x:Name="PageText" VerticalAlignment="Center" Margin="6,0" Foreground="{DynamicResource MutedFg}"/>
+            <Button x:Name="NextPageBtn" Content="Next page" Margin="2" Padding="8,2" Click="NextPage_Click" AutomationProperties.Name="Next page"/>
+            <Button x:Name="ZoomOutBtn" Content="Zoom out" Margin="2" Padding="8,2" Click="ZoomOut_Click" AutomationProperties.Name="Zoom out"/>
+            <Button x:Name="ZoomInBtn" Content="Zoom in" Margin="2" Padding="8,2" Click="ZoomIn_Click" AutomationProperties.Name="Zoom in"/>
+            <Button x:Name="RotLeftBtn" Content="Rotate left" Margin="2" Padding="8,2" Click="RotLeft_Click" AutomationProperties.Name="Rotate left"/>
+            <Button x:Name="RotRightBtn" Content="Rotate right" Margin="2" Padding="8,2" Click="RotRight_Click" AutomationProperties.Name="Rotate right"/>
+            <Button x:Name="PlayBtn" Content="Play" Margin="2" Padding="8,2" Click="Play_Click" AutomationProperties.Name="Play"/>
+            <Button x:Name="PauseBtn" Content="Pause" Margin="2" Padding="8,2" Click="Pause_Click" AutomationProperties.Name="Pause"/>
+            <Button x:Name="StopBtn" Content="Stop" Margin="2" Padding="8,2" Click="Stop_Click" AutomationProperties.Name="Stop"/>
+          </WrapPanel>
           <Grid>
-            <Image x:Name="PreviewImage" Stretch="Uniform" Visibility="Collapsed" AutomationProperties.Name="Picture preview"/>
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+              <Image x:Name="PreviewImage" Stretch="Uniform" Visibility="Collapsed" AutomationProperties.Name="Picture preview"
+                     RenderOptions.BitmapScalingMode="HighQuality"/>
+            </ScrollViewer>
+            <MediaElement x:Name="PreviewMedia" LoadedBehavior="Manual" UnloadedBehavior="Manual" Stretch="Uniform"
+                          Visibility="Collapsed" MediaFailed="PreviewMedia_Failed" AutomationProperties.Name="Audio or video preview"/>
             <TextBox x:Name="PreviewText" IsReadOnly="True" FontFamily="Consolas" Visibility="Collapsed"
                      TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="{DynamicResource FieldBg}"
                      Foreground="{DynamicResource TextFg}" BorderThickness="0" AutomationProperties.Name="Text preview"/>

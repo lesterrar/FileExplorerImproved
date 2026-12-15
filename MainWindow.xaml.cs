@@ -67,7 +67,7 @@ public partial class MainWindow : Window
         _debounce.Tick += (_, _) =>
         {
             _debounce.Stop();
-            if (!_searchMode && _current.Length > 0) _ = LoadFolderAsync(_current, keepSelection: true);
+            if (!_searchMode && _current.Length > 0) _ = ReloadIfChangedAsync(_current);
         };
         DetailsList.ContextMenu = BuildMenu();
         IconList.ContextMenu = BuildMenu();
@@ -79,6 +79,8 @@ public partial class MainWindow : Window
         };
         foreach (var list in new[] { DetailsList, IconList })
             list.PreviewMouseRightButtonDown += (s, e) => SelectUnderMouse((ListView)s, e.GetPosition((ListView)s));
+        _pins = LoadPins();
+        FontSize = 12 * TextScales[LoadTextSize()];
         BuildSidebar();
         // async void on purpose: an exception here reaches the dispatcher log instead of vanishing.
         Loaded += async (_, _) => await NavigateAsync(string.IsNullOrWhiteSpace(start)
@@ -98,6 +100,15 @@ public partial class MainWindow : Window
         AddSidePlace("Pictures", Environment.GetFolderPath(Environment.SpecialFolder.MyPictures));
         AddSidePlace("Music", Environment.GetFolderPath(Environment.SpecialFolder.MyMusic));
         AddSidePlace("Videos", Environment.GetFolderPath(Environment.SpecialFolder.MyVideos));
+        if (_pins.Count > 0)
+        {
+            AddSideHeader("Pinned");
+            foreach (var pin in _pins)
+            {
+                string name = Path.GetFileName(pin.TrimEnd('\\'));
+                AddSidePlace(name.Length > 0 ? name : pin, pin);
+            }
+        }
         AddSideHeader("This PC");
         foreach (var d in DriveInfo.GetDrives())
         {
@@ -178,10 +189,12 @@ public partial class MainWindow : Window
         t.Forward = _forward;
     }
 
-    async Task NewTab(string path = null)
+    Task NewTab() => NewTabAt(_current);
+
+    async Task NewTabAt(string path)
     {
         SaveTab();
-        _tabs.Add(new TabState { Path = path ?? _current });
+        _tabs.Add(new TabState { Path = path });
         await SwitchTab(_tabs.Count - 1);
     }
 
@@ -460,8 +473,7 @@ public partial class MainWindow : Window
                                    || (FtpPath.IsFtp(path) && ex is not OperationCanceledException))
         {
             if (!token.IsCancellationRequested)
-                MessageBox.Show(this, $"Can't open this folder.\n\n{path}\n\n{ex.Message}", "File Exp Improved",
-                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                ThemedDialog.Info(this, "File Exp Improved", $"Can't open this folder.\n\n{path}\n\n{ex.Message}");
             return false;
         }
         if (token.IsCancellationRequested) return false;
@@ -472,6 +484,7 @@ public partial class MainWindow : Window
                 ActiveList().SelectedItems.Add(item);
         if (_viewMode != 0) StartThumbnails(items);
         StartPerFileIcons(items);
+        StartFolderSizes(items, path);
         if (FtpPath.IsFtp(path) || ZipBrowse.IsZipPath(path)) { _watch?.Dispose(); _watch = null; } // no watcher for remote or archive folders
         else WatchFolder(path);
         return true;
@@ -479,6 +492,30 @@ public partial class MainWindow : Window
 
     long _lastLoadMs = -1;
     CancellationTokenSource _iconCts;
+
+    CancellationTokenSource _sizeCts;
+
+    /// Works out each folder's total size on a worker thread, filling the Size column as each one finishes.
+    void StartFolderSizes(List<FileItem> items, string path)
+    {
+        _sizeCts?.Cancel();
+        if (FtpPath.IsFtp(path) || ZipBrowse.IsZipPath(path)) return;
+        var folders = items.Where(i => i.IsDir).ToList();
+        if (folders.Count == 0) return;
+        var cts = _sizeCts = new CancellationTokenSource();
+        var token = cts.Token;
+        var dispatcher = Dispatcher;
+        Task.Run(() =>
+        {
+            foreach (var folder in folders)
+            {
+                if (token.IsCancellationRequested) return;
+                long total = FolderTools.FolderSize(folder.FullPath, token);
+                if (total < 0) return;
+                dispatcher.BeginInvoke(() => folder.FolderBytes = total);
+            }
+        }, token);
+    }
 
     /// Real icons for .exe, .lnk and .ico files, filled in after the list is visible.
     void StartPerFileIcons(List<FileItem> items)
@@ -645,6 +682,15 @@ public partial class MainWindow : Window
     }
 
     // ---- thumbnails (icon view) ------------------------------------------------
+    // Thumbnails already made, keyed by path and size. Only the UI thread touches this.
+    readonly Dictionary<(string Path, int Px), (long Size, DateTime Modified, ImageSource Thumb)> _thumbCache = new();
+
+    void CacheThumb(FileItem item, int px, ImageSource thumb)
+    {
+        if (_thumbCache.Count >= 3000) _thumbCache.Clear(); // keep memory bounded
+        _thumbCache[(item.FullPath, px)] = (item.Size, item.Modified, thumb);
+    }
+
     void StartThumbnails(IEnumerable<FileItem> items)
     {
         _thumbCts?.Cancel();
@@ -654,15 +700,24 @@ public partial class MainWindow : Window
         var dispatcher = Dispatcher;
         // Shell thumbnail handlers need a single-threaded apartment.
         int thumbPx = _thumbPx;
+        // Files seen before at this size come straight from the cache; only the rest are fetched.
+        var todo = new List<FileItem>();
+        foreach (var item in work)
+        {
+            if (_thumbCache.TryGetValue((item.FullPath, thumbPx), out var hit) && hit.Size == item.Size && hit.Modified == item.Modified)
+                item.Thumb = hit.Thumb;
+            else todo.Add(item);
+        }
+        if (todo.Count == 0) return;
         var thread = new Thread(() =>
         {
-            foreach (var item in work)
+            foreach (var item in todo)
             {
                 if (token.IsCancellationRequested) return;
                 // Folders always get the shell's folder icon: a thumbnail would show each folder's contents at a different look.
                 // Files use their picture or document thumbnail, falling back to their shell icon at the same size.
                 var thumb = (item.IsDir ? null : (ImageSource)Native.Thumbnail(item.FullPath, thumbPx)) ?? Native.LargeIcon(item.FullPath, thumbPx);
-                if (thumb != null) dispatcher.BeginInvoke(() => item.Thumb = thumb);
+                if (thumb != null) dispatcher.BeginInvoke(() => { item.Thumb = thumb; CacheThumb(item, thumbPx, thumb); });
             }
         }) { IsBackground = true };
         thread.SetApartmentState(ApartmentState.STA);
@@ -690,6 +745,24 @@ public partial class MainWindow : Window
     }
 
     void Touch() => Dispatcher.BeginInvoke(() => { _debounce.Stop(); _debounce.Start(); });
+
+    // The watcher fires on any change, including metadata-only ones. Reload only when the names, sizes or dates differ,
+    // so the list does not jump or lose its selection for nothing.
+    async Task ReloadIfChangedAsync(string path)
+    {
+        if (FtpPath.IsFtp(path) || ZipBrowse.IsZipPath(path)) return;
+        bool showHidden = _showHidden;
+        var shown = _all.Select(i => (i.Name, i.Size, i.Modified)).OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        bool changed = await Task.Run(() =>
+        {
+            var now = Native.Enumerate(path)
+                .Where(e => showHidden || (e.Attributes & Native.FILE_ATTRIBUTE_HIDDEN) == 0)
+                .Select(e => (e.Name, e.Size, e.Modified))
+                .OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            return !now.SequenceEqual(shown);
+        });
+        if (changed && path == _current && !_searchMode) await LoadFolderAsync(path, keepSelection: true);
+    }
 
     // ---- selection, status and preview ----------------------------------------
     ListView ActiveList() => _viewMode != 0 ? IconList : DetailsList;
@@ -728,12 +801,14 @@ public partial class MainWindow : Window
             PreviewImage.Visibility = Visibility.Collapsed;
             PreviewText.Visibility = Visibility.Collapsed;
             PreviewMsg.Visibility = Visibility.Visible;
+            ResetViewer();
             PreviewMsg.Text = "Preview is not available for FTP files yet. Double-click to download and open.";
             PreviewMeta.Text = $"{item.Name}\n{Format.Size(item.Size)}\n{item.FullPath}";
             return;
         }
         if (PreviewToggle.IsChecked != true) return;
         _previewPath = null;
+        ResetViewer();
         PreviewImage.Visibility = Visibility.Collapsed;
         PreviewText.Visibility = Visibility.Collapsed;
         PreviewMsg.Visibility = Visibility.Visible;
@@ -753,6 +828,14 @@ public partial class MainWindow : Window
         string ext = Path.GetExtension(item.Name);
         try
         {
+            if (MediaExts.Contains(ext.ToLowerInvariant()))
+            {
+                PreviewMedia.Source = new Uri(item.FullPath);
+                PreviewMedia.Visibility = Visibility.Visible;
+                PreviewMsg.Visibility = Visibility.Collapsed;
+                ShowViewerBar(media: true);
+                return;
+            }
             if (ImageExt.Contains(ext))
             {
                 var bmp = new BitmapImage();
@@ -765,13 +848,15 @@ public partial class MainWindow : Window
                 PreviewImage.Source = bmp;
                 PreviewImage.Visibility = Visibility.Visible;
                 PreviewMsg.Visibility = Visibility.Collapsed;
+                ShowViewerBar(image: true);
                 return;
             }
             if (ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
             {
                 _previewPath = item.FullPath;
                 PreviewMsg.Text = "Rendering first page…";
-                _ = ShowPdfPreviewAsync(item.FullPath);
+                ShowViewerBar(pdf: true);
+                _ = ShowPdfPageAsync(item.FullPath, 0);
                 return;
             }
             if (DocPreview.IsWordOrSlides(ext))
@@ -809,21 +894,81 @@ public partial class MainWindow : Window
     // The file the preview pane is waiting on; a slow PDF render for an old selection is dropped.
     string _previewPath;
 
-    async Task ShowPdfPreviewAsync(string path)
+    async Task ShowPdfPageAsync(string path, int page)
     {
         try
         {
-            var (image, pages) = await DocPreview.PdfFirstPage(path, 800);
+            var (image, pages) = await DocPreview.PdfPage(path, (uint)page, 800);
             if (_previewPath != path) return;
+            _pdfPage = page;
+            _pdfPageCount = (int)pages;
             PreviewImage.Source = image;
             PreviewImage.Visibility = Visibility.Visible;
             PreviewMsg.Visibility = Visibility.Collapsed;
-            PreviewMeta.Text += $"\n{pages} page{(pages == 1 ? "" : "s")}";
+            PageText.Text = $"Page {page + 1} of {pages}";
+            PrevPageBtn.IsEnabled = page > 0;
+            NextPageBtn.IsEnabled = page < _pdfPageCount - 1;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             if (_previewPath == path) PreviewMsg.Text = $"Cannot render this PDF: {ex.Message}";
         }
+    }
+
+    // ---- preview viewer: page, zoom, rotate and media --------------------------
+    int _pdfPage, _pdfPageCount;
+    double _zoom = 1;
+    int _rotation;
+    static readonly string[] MediaExts = { ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".mp3", ".wav", ".m4a", ".flac", ".aac", ".ogg" };
+
+    // Shows only the controls that fit the open file: page buttons for PDFs, zoom and rotate for pictures and PDFs, play controls for media.
+    void ShowViewerBar(bool image = false, bool pdf = false, bool media = false)
+    {
+        bool zoom = image || pdf;
+        PrevPageBtn.Visibility = NextPageBtn.Visibility = PageText.Visibility = pdf ? Visibility.Visible : Visibility.Collapsed;
+        ZoomOutBtn.Visibility = ZoomInBtn.Visibility = RotLeftBtn.Visibility = RotRightBtn.Visibility = zoom ? Visibility.Visible : Visibility.Collapsed;
+        PlayBtn.Visibility = PauseBtn.Visibility = StopBtn.Visibility = media ? Visibility.Visible : Visibility.Collapsed;
+        ViewerBar.Visibility = zoom || pdf || media ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // Called for every new selection: stop any playing media and start pictures and pages at fit-to-pane, unrotated.
+    void ResetViewer()
+    {
+        PreviewMedia.Stop();
+        PreviewMedia.Source = null;
+        PreviewMedia.Visibility = Visibility.Collapsed;
+        _pdfPage = 0;
+        _pdfPageCount = 0;
+        _zoom = 1;
+        _rotation = 0;
+        ApplyViewerTransform();
+        ShowViewerBar();
+    }
+
+    void ApplyViewerTransform()
+    {
+        var group = new TransformGroup();
+        group.Children.Add(new RotateTransform(_rotation));
+        group.Children.Add(new ScaleTransform(_zoom, _zoom));
+        PreviewImage.LayoutTransform = group;
+    }
+
+    void PrevPage_Click(object sender, RoutedEventArgs e) { if (_pdfPage > 0) _ = ShowPdfPageAsync(_previewPath, _pdfPage - 1); }
+    void NextPage_Click(object sender, RoutedEventArgs e) { if (_pdfPage < _pdfPageCount - 1) _ = ShowPdfPageAsync(_previewPath, _pdfPage + 1); }
+    void ZoomIn_Click(object sender, RoutedEventArgs e) { _zoom = Math.Min(4, _zoom * 1.25); ApplyViewerTransform(); }
+    void ZoomOut_Click(object sender, RoutedEventArgs e) { _zoom = Math.Max(0.25, _zoom / 1.25); ApplyViewerTransform(); }
+    void RotLeft_Click(object sender, RoutedEventArgs e) { _rotation = (_rotation + 270) % 360; ApplyViewerTransform(); }
+    void RotRight_Click(object sender, RoutedEventArgs e) { _rotation = (_rotation + 90) % 360; ApplyViewerTransform(); }
+    void Play_Click(object sender, RoutedEventArgs e) => PreviewMedia.Play();
+    void Pause_Click(object sender, RoutedEventArgs e) => PreviewMedia.Pause();
+    void Stop_Click(object sender, RoutedEventArgs e) => PreviewMedia.Stop();
+
+    void PreviewMedia_Failed(object sender, ExceptionRoutedEventArgs e)
+    {
+        PreviewMedia.Visibility = Visibility.Collapsed;
+        ShowViewerBar();
+        PreviewMsg.Visibility = Visibility.Visible;
+        PreviewMsg.Text = $"Cannot play this file: {e.ErrorException?.Message}";
     }
 
     void Preview_Click(object sender, RoutedEventArgs e)
@@ -999,14 +1144,29 @@ public partial class MainWindow : Window
             if (Directory.Exists(full) &&
                 (here.Equals(full, StringComparison.OrdinalIgnoreCase) || here.StartsWith(full + "\\", StringComparison.OrdinalIgnoreCase)))
             {
-                MessageBox.Show(this, $"Can't put a folder inside itself:\n{s}", "File Exp Improved", MessageBoxButton.OK, MessageBoxImage.Warning);
+                ThemedDialog.Info(this, "File Exp Improved", $"Can't put a folder inside itself:\n{s}");
                 return false;
             }
             src.Add(s);
             dst.Add(Path.Combine(dest, Path.GetFileName(s)));
         }
         if (src.Count == 0) return false;
-        return Native.CopyOrMove(new WindowInteropHelper(this).Handle, src, dst, move);
+        var handle = new WindowInteropHelper(this).Handle;
+        if (!Native.CopyOrMove(handle, src, dst, move)) { SetStatus("Copy or move was cancelled or failed."); return false; }
+        string destName = Path.GetFileName(dest.TrimEnd('\\'));
+        if (destName.Length == 0) destName = dest;
+        SetStatus($"{(move ? "Moved" : "Copied")} {src.Count} item(s) to {destName}.");
+        if (move)
+        {
+            var back = src.Zip(dst, (s, d) => (From: d, To: s)).ToList();
+            Record("move", () => back.Select(b => MoveBack(b.From, b.To)).ToList().All(ok => ok));
+        }
+        else
+        {
+            var copies = dst.ToList();
+            Record("copy", () => copies.Where(c => File.Exists(c) || Directory.Exists(c)).ToList() is { Count: > 0 } now && Native.Recycle(handle, now));
+        }
+        return true;
     }
 
     void Rename()
@@ -1036,6 +1196,7 @@ public partial class MainWindow : Window
         {
             if (Directory.Exists(old)) Directory.Move(old, target);
             else File.Move(old, target);
+            Record("rename", () => MoveBack(target, old));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -1054,7 +1215,9 @@ public partial class MainWindow : Window
         var paths = SelectedPaths();
         if (paths.Count == 0) return;
         if (!ThemedDialog.Confirm(this, "Delete", $"Move {paths.Count} item(s) to the Recycle Bin?", "Move to Recycle Bin", "Cancel")) return;
-        Native.Recycle(new WindowInteropHelper(this).Handle, paths);
+        var handle = new WindowInteropHelper(this).Handle;
+        var deleted = paths.ToList();
+        if (Native.Recycle(handle, deleted)) Record("delete", () => Native.RestoreFromRecycleBin(deleted) == deleted.Count);
     }
 
     void NewFolder()
@@ -1067,7 +1230,7 @@ public partial class MainWindow : Window
         try { Directory.CreateDirectory(path); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(this, $"Could not create folder: {ex.Message}", "New folder", MessageBoxButton.OK, MessageBoxImage.Error);
+            ThemedDialog.Info(this, "New folder", $"Could not create folder: {ex.Message}");
         }
     }
 
@@ -1080,14 +1243,303 @@ public partial class MainWindow : Window
             bool isDir = Directory.Exists(path);
             var info = isDir ? (FileSystemInfo)new DirectoryInfo(path) : new FileInfo(path);
             string size = isDir ? "Folder" : $"{Format.Size(((FileInfo)info).Length)} ({((FileInfo)info).Length:N0} bytes)";
-            MessageBox.Show(this,
-                $"Name: {info.Name}\nLocation: {Path.GetDirectoryName(path)}\nSize: {size}\n" +
-                $"Modified: {info.LastWriteTime:g}\nCreated: {info.CreationTime:g}\nAttributes: {info.Attributes}",
-                "Properties", MessageBoxButton.OK, MessageBoxImage.Information);
+            ThemedDialog.Info(this, "Properties", $"Name: {info.Name}\nLocation: {Path.GetDirectoryName(path)}\nSize: {size}\n" +
+                $"Modified: {info.LastWriteTime:g}\nCreated: {info.CreationTime:g}\nAttributes: {info.Attributes}");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(this, ex.Message, "Properties", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ThemedDialog.Info(this, "Properties", ex.Message);
+        }
+    }
+
+    // ---- undo ---------------------------------------------------------------
+    // Each finished operation pushes a step that reverses it. Ctrl+Z pops the newest one.
+    readonly Stack<(string Label, Func<bool> Undo)> _undoStack = new();
+
+    void Record(string label, Func<bool> undo) => _undoStack.Push((label, undo));
+
+    void Undo()
+    {
+        if (_undoStack.Count == 0) { SetStatus("Nothing to undo."); return; }
+        var (label, undo) = _undoStack.Pop();
+        try
+        {
+            bool ok = undo();
+            SetStatus(ok ? $"Undid {label}." : $"Could not undo {label}. The items have been moved or deleted since.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            SetStatus($"Could not undo {label}.");
+            ThemedDialog.Info(this, "Undo", $"Could not undo {label}.\n\n{ex.Message}");
+        }
+        Refresh();
+    }
+
+    // Moves an item back. False when it is no longer at 'from'.
+    static bool MoveBack(string from, string to)
+    {
+        if (Directory.Exists(from)) Directory.Move(from, to);
+        else if (File.Exists(from)) File.Move(from, to);
+        else return false;
+        return true;
+    }
+
+    // ---- background jobs ----------------------------------------------------
+    CancellationTokenSource _job;
+
+    // Runs work on a background thread with a progress bar and Cancel in the status bar. Esc also cancels.
+    async Task<T> RunJob<T>(string what, Func<IProgress<int>, CancellationToken, T> work)
+    {
+        var job = new CancellationTokenSource();
+        _job = job;
+        var progress = new Progress<int>(n => SetStatus($"{what}... {n} file(s) done. Press Cancel or Esc to stop."));
+        JobBar.Visibility = Visibility.Visible;
+        JobCancel.Visibility = Visibility.Visible;
+        SetStatus($"{what}...");
+        try { return await Task.Run(() => work(progress, job.Token)); }
+        finally
+        {
+            _job = null;
+            JobBar.Visibility = Visibility.Collapsed;
+            JobCancel.Visibility = Visibility.Collapsed;
+            job.Dispose();
+        }
+    }
+
+    void CancelJob() => _job?.Cancel();
+    void JobCancel_Click(object sender, RoutedEventArgs e) => CancelJob();
+
+    // ---- pinned folders (Quick access) ---------------------------------------
+    List<string> _pins = new();
+
+    static string PinFile => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FileExpImproved", "pinned.txt");
+
+    static List<string> LoadPins()
+    {
+        try { return File.Exists(PinFile) ? File.ReadAllLines(PinFile).Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToList() : new(); }
+        catch (IOException) { return new(); }
+    }
+
+    void TogglePin(string path)
+    {
+        if (ZipBrowse.IsZipPath(path) || FtpPath.IsFtp(path) || !Directory.Exists(path))
+        {
+            SetStatus("Only folders on this PC can be pinned.");
+            return;
+        }
+        bool pinned = _pins.Contains(path, StringComparer.OrdinalIgnoreCase);
+        if (pinned) _pins.RemoveAll(p => p.Equals(path, StringComparison.OrdinalIgnoreCase));
+        else _pins.Add(path);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(PinFile)!);
+            File.WriteAllLines(PinFile, _pins);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SetStatus("Could not save the pinned folders.");
+            return;
+        }
+        BuildSidebar();
+        SetStatus($"{(pinned ? "Unpinned" : "Pinned")} {path}.");
+    }
+
+    // 7-Zip's programs live here when it is installed; the menu offers its items only then.
+    static string SevenZipDir() =>
+        new[] { @"C:\Program Files\7-Zip", @"C:\Program Files (x86)\7-Zip" }.FirstOrDefault(d => File.Exists(Path.Combine(d, "7zG.exe")));
+
+    // ---- batch rename, duplicates and folder compare ---------------------------------
+    static bool LocalOnly(IEnumerable<string> paths) => paths.All(p => !FtpPath.IsFtp(p) && !ZipBrowse.IsZipPath(p));
+
+    // Renames the selection with one pattern: {n} is the number, {name} the old name, {ext} the extension.
+    void BatchRename()
+    {
+        if (BlockedInZip()) return;
+        var paths = SelectedPaths();
+        if (paths.Count < 2 || !LocalOnly(paths) || FtpPath.IsFtp(_current)) { SetStatus("Select two or more items on this PC to rename."); return; }
+        string pattern = ThemedDialog.Prompt(this, "Batch rename",
+            "Pattern. {n} is the number, {name} is the old name without extension, {ext} is the extension. Example: photo_{n}", "photo_{n}");
+        if (string.IsNullOrWhiteSpace(pattern)) return;
+
+        int width = paths.Count.ToString().Length;
+        var plan = new List<(string From, string To)>();
+        for (int i = 0; i < paths.Count; i++)
+        {
+            string p = paths[i];
+            bool isDir = Directory.Exists(p);
+            string ext = isDir ? "" : Path.GetExtension(p);
+            string name = pattern
+                .Replace("{n}", (i + 1).ToString().PadLeft(width, '0'))
+                .Replace("{name}", Path.GetFileNameWithoutExtension(p))
+                .Replace("{ext}", ext.TrimStart('.'));
+            if (!isDir && !pattern.Contains("{ext}")) name += ext;
+            plan.Add((p, Path.Combine(Path.GetDirectoryName(p)!, name)));
+        }
+        if (plan.Any(x => Path.GetFileName(x.To).Trim().Length == 0 || Path.GetFileName(x.To).IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
+        {
+            ThemedDialog.Info(this, "Batch rename", "Some new names are not allowed. Check the pattern.");
+            return;
+        }
+        var sources = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var x in plan)
+        {
+            if (!names.Add(x.To))
+            {
+                ThemedDialog.Info(this, "Batch rename", $"Two items would both be called '{Path.GetFileName(x.To)}'. Use {{n}} in the pattern.");
+                return;
+            }
+            if (!sources.Contains(x.To) && (File.Exists(x.To) || Directory.Exists(x.To)))
+            {
+                ThemedDialog.Info(this, "Batch rename", $"'{Path.GetFileName(x.To)}' already exists here.");
+                return;
+            }
+        }
+        string examples = string.Join("\n", plan.Take(4).Select(x => $"{Path.GetFileName(x.From)}  →  {Path.GetFileName(x.To)}"));
+        if (!ThemedDialog.Confirm(this, "Batch rename", $"Rename {plan.Count} items?\n\n{examples}{(plan.Count > 4 ? "\n…" : "")}", "Rename", "Cancel")) return;
+
+        // Two passes through temporary names, so a new name can safely be an old name of another item.
+        var moves = new List<(string From, string Temp, string To, bool Done)>();
+        try
+        {
+            foreach (var x in plan)
+            {
+                string temp = Path.Combine(Path.GetDirectoryName(x.From)!, "fe-tmp-" + Guid.NewGuid().ToString("N"));
+                MoveBack(x.From, temp);
+                moves.Add((x.From, temp, x.To, false));
+            }
+            for (int i = 0; i < moves.Count; i++)
+            {
+                MoveBack(moves[i].Temp, moves[i].To);
+                moves[i] = (moves[i].From, moves[i].Temp, moves[i].To, true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Put every item back where it started, as far as possible.
+            foreach (var m in moves.AsEnumerable().Reverse())
+            {
+                try
+                {
+                    if (m.Done) MoveBack(m.To, m.Temp);
+                    MoveBack(m.Temp, m.From);
+                }
+                catch (Exception) { }
+            }
+            Refresh();
+            ThemedDialog.Info(this, "Batch rename", $"Rename stopped and the items were put back where they were.\n\n{ex.Message}");
+            return;
+        }
+        var undoList = moves.Select(m => (m.From, m.To)).ToList();
+        Record("batch rename", () => undoList.Select(u => MoveBack(u.To, u.From)).ToList().All(ok => ok));
+        SetStatus($"Renamed {plan.Count} items.");
+        Refresh();
+    }
+
+    // Finds files with identical content under this folder, then offers to recycle the extra copies.
+    async void FindDuplicates()
+    {
+        if (BlockedInZip() || FtpPath.IsFtp(_current)) { SetStatus("Find duplicates works on folders on this PC."); return; }
+        if (_job != null) { SetStatus("Wait for the current job to finish."); return; }
+        string dir = _current;
+        try
+        {
+            var groups = await RunJob("Looking for duplicates", (p, ct) => FolderTools.FindDuplicates(dir, p, ct));
+            if (groups.Count == 0)
+            {
+                SetStatus("No duplicate files found.");
+                ThemedDialog.Info(this, "Duplicates", "No duplicate files were found in this folder or its sub-folders.");
+                return;
+            }
+            int extra = groups.Sum(g => g.Count - 1);
+            var sb = new System.Text.StringBuilder();
+            foreach (var g in groups)
+            {
+                sb.AppendLine($"{g.Count} identical files ({Format.Size(new FileInfo(g[0]).Length)} each):");
+                foreach (var f in g) sb.AppendLine("  " + Path.GetRelativePath(dir, f));
+                sb.AppendLine();
+            }
+            sb.AppendLine($"{extra} extra copies. The first file in each group is kept.");
+            SetStatus($"Found {groups.Count} duplicate group(s), {extra} extra copies.");
+            new ReportWindow(this, $"Duplicates: {groups.Count} group(s)", sb.ToString(),
+                $"Recycle {extra} extra copies", () => RecycleExtras(groups)).ShowDialog();
+        }
+        catch (OperationCanceledException) { SetStatus("Duplicate search cancelled."); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SetStatus("Duplicate search failed.");
+            ThemedDialog.Info(this, "Duplicates", $"Could not finish the search.\n\n{ex.Message}");
+        }
+    }
+
+    void RecycleExtras(List<List<string>> groups)
+    {
+        var extras = groups.SelectMany(g => g.Skip(1)).ToList();
+        if (!ThemedDialog.Confirm(this, "Duplicates", $"Move {extras.Count} extra copies to the Recycle Bin? The first file in each group stays.", "Move to Recycle Bin", "Cancel")) return;
+        if (!Native.Recycle(new WindowInteropHelper(this).Handle, extras)) { SetStatus("Recycle was cancelled or failed."); return; }
+        Record("recycle duplicates", () => Native.RestoreFromRecycleBin(extras) == extras.Count);
+        SetStatus($"Moved {extras.Count} extra copies to the Recycle Bin.");
+        Refresh();
+    }
+
+    // Compares this folder with the one selected in the list, by name, size and date.
+    void CompareFolders()
+    {
+        var sel = SelectedPaths();
+        if (sel.Count != 1 || !Directory.Exists(sel[0]) || !LocalOnly(sel) || FtpPath.IsFtp(_current) || ZipBrowse.IsZipPath(_current))
+        {
+            SetStatus("Select one folder on this PC to compare with this folder.");
+            return;
+        }
+        new ReportWindow(this, "Compare folders", FolderTools.Compare(_current, sel[0])).ShowDialog();
+        SetStatus($"Compared with {sel[0]}.");
+    }
+
+    // ---- PDF tools ------------------------------------------------------------
+    static bool IsLocalPdf(string p) =>
+        p.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) && File.Exists(p) && !ZipBrowse.IsZipPath(p) && !FtpPath.IsFtp(p);
+
+    async void MergeSelectedPdfs()
+    {
+        var pdfs = SelectedPaths();
+        if (pdfs.Count < 2 || !pdfs.All(IsLocalPdf)) { SetStatus("Select two or more PDF files to merge."); return; }
+        if (_job != null) { SetStatus("Wait for the current job to finish."); return; }
+        string dir = _current;
+        var handle = new WindowInteropHelper(this).Handle;
+        try
+        {
+            string outPdf = await RunJob("Merging PDFs", (p, ct) => Converter.MergePdfs(pdfs, dir, p, ct));
+            Record("merge", () => Native.Recycle(handle, new[] { outPdf }));
+            SetStatus($"Merged {pdfs.Count} PDFs into {Path.GetFileName(outPdf)}.");
+            Refresh();
+        }
+        catch (OperationCanceledException) { SetStatus("Merge cancelled."); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or InvalidOperationException)
+        {
+            SetStatus("Merge failed.");
+            ThemedDialog.Info(this, "Merge PDFs", $"Could not merge.\n\n{ex.Message}");
+        }
+    }
+
+    async void SplitSelectedPdf()
+    {
+        var sel = SelectedPaths();
+        if (sel.Count != 1 || !IsLocalPdf(sel[0])) { SetStatus("Select one PDF file to split."); return; }
+        if (_job != null) { SetStatus("Wait for the current job to finish."); return; }
+        string pdf = sel[0], dir = _current;
+        var handle = new WindowInteropHelper(this).Handle;
+        try
+        {
+            var made = await RunJob("Splitting PDF", (p, ct) => Converter.SplitPdf(pdf, dir, p, ct));
+            Record("split", () => Native.Recycle(handle, made));
+            SetStatus($"Split into {made.Count} PDF file(s).");
+            Refresh();
+        }
+        catch (OperationCanceledException) { SetStatus("Split cancelled. Files already written were removed."); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or InvalidOperationException)
+        {
+            SetStatus("Split failed.");
+            ThemedDialog.Info(this, "Split PDF", $"Could not split.\n\n{ex.Message}");
         }
     }
 
@@ -1162,8 +1614,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             SetStatus("Connection failed.");
-            MessageBox.Show(this, $"Could not connect to {host}.\n\n{ex.Message}", "Connect to FTP server",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            ThemedDialog.Info(this, "Connect to FTP server", $"Could not connect to {host}.\n\n{ex.Message}");
         }
     }
 
@@ -1183,8 +1634,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             SetStatus("Download failed.");
-            MessageBox.Show(this, $"Could not open this file.\n\n{ex.Message}", "File Exp Improved",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            ThemedDialog.Info(this, "File Exp Improved", $"Could not open this file.\n\n{ex.Message}");
         }
     }
 
@@ -1209,8 +1659,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             SetStatus("Upload failed.");
-            MessageBox.Show(this, $"Upload failed.\n\n{ex.Message}", "File Exp Improved",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            ThemedDialog.Info(this, "File Exp Improved", $"Upload failed.\n\n{ex.Message}");
         }
     }
 
@@ -1232,8 +1681,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             SetStatus("Rename failed.");
-            MessageBox.Show(this, $"Rename failed.\n\n{ex.InnerException?.Message ?? ex.Message}", "Rename on FTP server",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            ThemedDialog.Info(this, "Rename on FTP server", $"Rename failed.\n\n{ex.InnerException?.Message ?? ex.Message}");
         }
     }
 
@@ -1250,8 +1698,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             SetStatus("Could not create the folder.");
-            MessageBox.Show(this, $"Could not create the folder.\n\n{ex.Message}", "New folder on FTP server",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            ThemedDialog.Info(this, "New folder on FTP server", $"Could not create the folder.\n\n{ex.Message}");
         }
     }
 
@@ -1293,8 +1740,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             SetStatus("Delete failed.");
-            MessageBox.Show(this, $"Delete failed. Some items may already be gone. Refreshing.\n\n{ex.Message}",
-                "Delete from FTP server", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ThemedDialog.Info(this, "Delete from FTP server", $"Delete failed. Some items may already be gone. Refreshing.\n\n{ex.Message}");
             Refresh();
         }
     }
@@ -1321,8 +1767,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             SetStatus("Download failed.");
-            MessageBox.Show(this, $"Download failed.\n\n{ex.Message}", "File Exp Improved",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            ThemedDialog.Info(this, "File Exp Improved", $"Download failed.\n\n{ex.Message}");
         }
     }
 
@@ -1341,6 +1786,42 @@ public partial class MainWindow : Window
     {
         var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
         return Native.LargeIcon(exe, 256) ?? IconCache.Get("folder", true).Icon;
+    }
+
+    // F1: every keyboard shortcut in one list.
+    // F1: the shortcut editor. Changes apply at once and are saved.
+    void ShowShortcuts() => new HotkeysWindow(this).ShowDialog();
+
+    // Text size, chosen in the wheel and remembered like the theme. Scales the base font of the whole window.
+    static readonly double[] TextScales = { 1.0, 1.25, 1.5, 1.75 };
+    static string TextSizeFile => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FileExpImproved", "textsize.txt");
+
+    static int LoadTextSize()
+    {
+        try
+        {
+            return int.TryParse(File.ReadAllText(TextSizeFile).Trim(), out int i) && i >= 0 && i < TextScales.Length ? i : 0;
+        }
+        catch (IOException) { return 0; }
+    }
+
+    void SetTextSize(int index)
+    {
+        FontSize = 12 * TextScales[index];
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(TextSizeFile)!);
+            File.WriteAllText(TextSizeFile, index.ToString());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        SetStatus($"Text size {TextScales[index] * 100:0}%.");
+    }
+
+    WheelSlice[] TextSizeSlices()
+    {
+        var list = TextScales.Select((s, i) => new WheelSlice($"{s * 100:0}%", () => SetTextSize(i))).ToList();
+        list.Add(new WheelSlice("◂ Back", () => ShowWheelPage(MainSlices(), "Actions"), Keep: true));
+        return list.ToArray();
     }
 
     // The chosen theme is remembered in the user's AppData folder, so the next start uses it.
@@ -1437,6 +1918,7 @@ public partial class MainWindow : Window
         new WheelSlice("Delete", Delete),
         new WheelSlice("Theme ▸", () => ShowWheelPage(ThemeSlices(), "Theme"), Keep: true),
         new WheelSlice("Convert ▸", () => ShowWheelPage(ConvertSlices(), "Convert to"), Keep: true),
+        new WheelSlice("Text size ▸", () => ShowWheelPage(TextSizeSlices(), "Text size"), Keep: true),
     };
 
     static readonly (Converter.Target Target, string Label)[] ConvertChoices =
@@ -1545,8 +2027,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
             SetStatus("Conversion failed.");
-            MessageBox.Show(this, $"Could not convert.\n\n{ex.Message}", "Convert",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            ThemedDialog.Info(this, "Convert", $"Could not convert.\n\n{ex.Message}");
         }
     }
 
@@ -1560,17 +2041,25 @@ public partial class MainWindow : Window
         return true;
     }
 
-    void ZipSelected()
+    async void ZipSelected()
     {
         if (BlockedInZip()) return;
         if (FtpPath.IsFtp(_current)) { SetStatus("Zip works on local folders. Download the files first."); return; }
         var paths = SelectedPaths();
         if (paths.Count == 0) { SetStatus("Select files or folders to zip first."); return; }
+        if (_job != null) { SetStatus("Wait for the current job to finish."); return; }
+        string dir = _current;
+        var handle = new WindowInteropHelper(this).Handle;
         try
         {
-            string zip = Archive.Zip(paths, _current);
+            string zip = await RunJob("Zipping", (p, ct) => Archive.Zip(paths, dir, p, ct));
+            Record("zip", () => Native.Recycle(handle, new[] { zip }));
             SetStatus($"Zipped {paths.Count} item(s) into {Path.GetFileName(zip)}.");
             Refresh();
+        }
+        catch (OperationCanceledException)
+        {
+            SetStatus("Zip cancelled. The partial archive was removed.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -1580,15 +2069,31 @@ public partial class MainWindow : Window
     }
 
     // Unzips each selected .zip into a new folder beside it.
-    void UnzipSelected()
+    async void UnzipSelected()
     {
         if (FtpPath.IsFtp(_current)) { SetStatus("Unzip works on local folders. Download the archive first."); return; }
         var zips = SelectedPaths().Where(p => File.Exists(p) && p.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)).ToList();
         if (zips.Count == 0) { SetStatus("Select one or more .zip files to unzip first."); return; }
+        if (_job != null) { SetStatus("Wait for the current job to finish."); return; }
+        string dir = _current;
+        var handle = new WindowInteropHelper(this).Handle;
+        // Filled as each archive finishes, so a cancel still knows which folders exist.
+        var made = new List<string>();
         try
         {
-            var folders = zips.Select(z => Path.GetFileName(Archive.Unzip(z, _current))).ToList();
-            SetStatus($"Unzipped into {string.Join(", ", folders)}.");
+            await RunJob("Unzipping", (p, ct) =>
+            {
+                foreach (var z in zips) made.Add(Archive.Unzip(z, dir, p, ct));
+                return made;
+            });
+            Record("unzip", () => Native.Recycle(handle, made));
+            SetStatus($"Unzipped into {string.Join(", ", made.Select(m => Path.GetFileName(m)))}.");
+            Refresh();
+        }
+        catch (OperationCanceledException)
+        {
+            if (made.Count > 0) Record("unzip", () => Native.Recycle(handle, made));
+            SetStatus($"Unzip cancelled. {made.Count} archive(s) were already extracted.");
             Refresh();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -1608,8 +2113,7 @@ public partial class MainWindow : Window
         var images = SelectedPaths().Where(p => ImageExts.Contains(Path.GetExtension(p).ToLowerInvariant())).ToList();
         if (images.Count == 0)
         {
-            MessageBox.Show(this, "Select one or more pictures (png, jpg, bmp, gif, tif) first.",
-                "Convert to PDF", MessageBoxButton.OK, MessageBoxImage.Information);
+            ThemedDialog.Info(this, "Convert to PDF", "Select one or more pictures (png, jpg, bmp, gif, tif) first.");
             return;
         }
         var dlg = new Microsoft.Win32.SaveFileDialog
@@ -1627,8 +2131,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or UriFormatException)
         {
-            MessageBox.Show(this, $"Could not create the PDF.\n{ex.Message}", "Convert to PDF",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            ThemedDialog.Info(this, "Convert to PDF", $"Could not create the PDF.\n{ex.Message}");
         }
     }
 
@@ -1647,19 +2150,63 @@ public partial class MainWindow : Window
         Add("Open with...", () => { var p = SelectedPaths(); if (p.Count > 0) OpenWith(p[0]); });
         Add("Edit in Notepad", () => { var p = SelectedPaths(); if (p.Count > 0) EditInNotepad(p[0]); });
         menu.Items.Add(new Separator());
-        Add("Cut", () => CopyOrCut(true), "Ctrl+X");
-        Add("Copy", () => CopyOrCut(false), "Ctrl+C");
-        Add("Paste", Paste, "Ctrl+V");
+        // The gestures shown here come from the shortcut table, so they match what the keys really do.
+        Add("Cut", () => CopyOrCut(true), Hotkeys.Describe("cut"));
+        Add("Copy", () => CopyOrCut(false), Hotkeys.Describe("copy"));
+        Add("Paste", Paste, Hotkeys.Describe("paste"));
         menu.Items.Add(new Separator());
-        Add("Rename", Rename, "F2");
-        var deleteItem = Add("Move to Recycle Bin", Delete, "Delete");
+        Add("Rename", Rename, Hotkeys.Describe("rename"));
+        var deleteItem = Add("Move to Recycle Bin", Delete, Hotkeys.Describe("delete"));
         // The label must say what really happens: FTP has no Recycle Bin, so its delete is permanent.
         menu.Opened += (_, _) => deleteItem.Header = FtpPath.IsFtp(_current)
-            ? "Delete from FTP server (permanent)\tDelete"
-            : "Move to Recycle Bin\tDelete";
+            ? $"Delete from FTP server (permanent)\t{Hotkeys.Describe("delete")}"
+            : $"Move to Recycle Bin\t{Hotkeys.Describe("delete")}";
         Add("Show in Explorer", () => { var p = SelectedPaths(); if (p.Count > 0) Reveal(p[0]); });
         Add("Compress to zip", ZipSelected);
-        Add("Open in new tab", () => { var p = SelectedPaths(); if (p.Count > 0 && Directory.Exists(p[0]) && !FtpPath.IsFtp(p[0]) && !ZipBrowse.IsZipPath(p[0])) _ = NewTab(p[0]); });
+        var mergeItem = Add("Merge PDFs...", MergeSelectedPdfs);
+        var splitItem = Add("Split PDF into one file per page", SplitSelectedPdf);
+        menu.Opened += (_, _) =>
+        {
+            var sel = SelectedPaths();
+            mergeItem.Visibility = sel.Count >= 2 && sel.All(IsLocalPdf) ? Visibility.Visible : Visibility.Collapsed;
+            splitItem.Visibility = sel.Count == 1 && IsLocalPdf(sel[0]) ? Visibility.Visible : Visibility.Collapsed;
+        };
+        var pinItem = Add("Pin to Quick access", () => { var p = SelectedPaths(); if (p.Count > 0) TogglePin(p[0]); });
+        menu.Opened += (_, _) =>
+        {
+            var p = SelectedPaths();
+            pinItem.Header = p.Count == 1 && _pins.Contains(p[0], StringComparer.OrdinalIgnoreCase) ? "Unpin from Quick access" : "Pin to Quick access";
+        };
+        var batchItem = Add("Batch rename...", BatchRename);
+        var compareItem = Add("Compare with selected folder...", CompareFolders);
+        var duplicatesItem = Add("Find duplicate files here...", FindDuplicates);
+        menu.Opened += (_, _) =>
+        {
+            var sel = SelectedPaths();
+            bool local = LocalOnly(sel) && !FtpPath.IsFtp(_current) && !ZipBrowse.IsZipPath(_current);
+            batchItem.Visibility = local && sel.Count >= 2 ? Visibility.Visible : Visibility.Collapsed;
+            compareItem.Visibility = local && sel.Count == 1 && Directory.Exists(sel[0]) ? Visibility.Visible : Visibility.Collapsed;
+            duplicatesItem.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
+        };
+        if (SevenZipDir() is string sevenZip)
+        {
+            var sz = new MenuItem { Header = "7-Zip" };
+            void SevenZipItem(string header, Func<List<string>, string> args, string exe)
+            {
+                var it = new MenuItem { Header = header };
+                it.Click += (_, _) =>
+                {
+                    var p = SelectedPaths();
+                    if (p.Count == 0 || p.Any(x => FtpPath.IsFtp(x) || ZipBrowse.IsZipPath(x))) { SetStatus("7-Zip works on files and folders on this PC."); return; }
+                    Process.Start(Path.Combine(sevenZip, exe), args(p));
+                };
+                sz.Items.Add(it);
+            }
+            SevenZipItem("Add to archive...", p => "a -ad -- " + string.Join(" ", p.Select(x => $"\"{x}\"")), "7zG.exe");
+            SevenZipItem("Open in 7-Zip", p => $"\"{p[0]}\"", "7zFM.exe");
+            menu.Items.Add(sz);
+        }
+        Add("Open in new tab", () => { var p = SelectedPaths(); if (p.Count > 0 && Directory.Exists(p[0]) && !FtpPath.IsFtp(p[0]) && !ZipBrowse.IsZipPath(p[0])) _ = NewTabAt(p[0]); });
         Add("Open in new window", () => { var p = SelectedPaths(); if (p.Count > 0 && Directory.Exists(p[0]) && !FtpPath.IsFtp(p[0]) && !ZipBrowse.IsZipPath(p[0])) Process.Start(Environment.ProcessPath, $"\"{p[0]}\""); });
         Add("Create shortcut", () => { var p = SelectedPaths(); if (p.Count > 0) CreateShortcut(p[0], Path.GetDirectoryName(p[0])); });
         Add("Send to Desktop (shortcut)", () => { var p = SelectedPaths(); if (p.Count > 0) CreateShortcut(p[0], Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)); });
@@ -1800,32 +2347,46 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        bool ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
-        bool shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
-        bool alt = Keyboard.Modifiers.HasFlag(ModifierKeys.Alt);
-        switch (e.Key)
+        // Escape is fixed: it cancels a job first, then leaves search, then clears the selection.
+        if (e.Key == Key.Escape)
         {
-            case Key.F5: Refresh(); break;
-            case Key.F2: Rename(); break;
-            case Key.Delete: Delete(); break;
-            case Key.Back: GoUp(); break;
-            case Key.Left when alt: GoBack(); break;
-            case Key.Right when alt: GoForward(); break;
-            case Key.Escape when _searchMode: ExitSearch(); break;
-            case Key.Escape: ActiveList().SelectedItems.Clear(); break;
-            case Key.L when ctrl: EditAddress(); break;
-            case Key.F when ctrl: Filter.Focus(); Filter.SelectAll(); break;
-            case Key.C when ctrl: CopyOrCut(false); break;
-            case Key.X when ctrl: CopyOrCut(true); break;
-            case Key.V when ctrl: Paste(); break;
-            case Key.N when ctrl && shift: NewFolder(); break;
-            case Key.A when ctrl: ActiveList().SelectAll(); break;
-            case Key.T when ctrl: _ = NewTab(); break;
-            case Key.W when ctrl: _ = CloseTab(_tab); break;
-            case Key.Tab when ctrl: _ = SwitchTab((_tab + (shift ? _tabs.Count - 1 : 1)) % _tabs.Count); break;
-            default: return;
+            if (_job != null) CancelJob();
+            else if (_searchMode) ExitSearch();
+            else ActiveList().SelectedItems.Clear();
+            e.Handled = true;
+            return;
         }
+        // Every other shortcut comes from the editable table (see Hotkeys.cs).
+        string id = Hotkeys.Find(e.Key == Key.System ? e.SystemKey : e.Key, Keyboard.Modifiers);
+        if (id == null) return;
         e.Handled = true;
+        RunHotkey(id);
+    }
+
+    void RunHotkey(string id)
+    {
+        switch (id)
+        {
+            case "help": ShowShortcuts(); break;
+            case "refresh": Refresh(); break;
+            case "rename": Rename(); break;
+            case "delete": Delete(); break;
+            case "up": GoUp(); break;
+            case "back": GoBack(); break;
+            case "forward": GoForward(); break;
+            case "address": EditAddress(); break;
+            case "search": Filter.Focus(); Filter.SelectAll(); break;
+            case "copy": CopyOrCut(false); break;
+            case "cut": CopyOrCut(true); break;
+            case "paste": Paste(); break;
+            case "undo": Undo(); break;
+            case "newfolder": NewFolder(); break;
+            case "selectall": ActiveList().SelectAll(); break;
+            case "newtab": _ = NewTab(); break;
+            case "closetab": _ = CloseTab(_tab); break;
+            case "nexttab": _ = SwitchTab((_tab + 1) % _tabs.Count); break;
+            case "prevtab": _ = SwitchTab((_tab + _tabs.Count - 1) % _tabs.Count); break;
+        }
     }
 }
 

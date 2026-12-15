@@ -27,7 +27,12 @@ public sealed class FileItem : INotifyPropertyChanged
     ImageSource _thumb;
     public ImageSource Thumb { get => _thumb; set { _thumb = value; Raise(); } }
 
-    public string SizeText => IsDir ? "" : Format.Size(Size);
+    // A folder's total size, filled in by a background job. -1 until it is known.
+    long _folderBytes = -1;
+    public long FolderBytes { get => _folderBytes; set { _folderBytes = value; Raise(); Raise(nameof(SizeText)); } }
+
+    public string SizeText => IsDir ? (FolderBytes >= 0 ? Format.Size(FolderBytes) : "") : Format.Size(Size);
+    public long SortBytes => IsDir ? Math.Max(0, FolderBytes) : Size;
     public string ModifiedText => Modified == DateTime.MinValue ? "" : Modified.ToString("g");
 
     public event PropertyChangedEventHandler PropertyChanged;
@@ -64,7 +69,7 @@ public sealed class ItemComparer : IComparer
         {
             "Modified" => a.Modified.CompareTo(b.Modified),
             "Type" => string.Compare(a.TypeName, b.TypeName, StringComparison.OrdinalIgnoreCase),
-            "Size" => a.Size.CompareTo(b.Size),
+            "Size" => a.SortBytes.CompareTo(b.SortBytes),
             _ => Natural.Compare(a.Name, b.Name),
         };
         return r * _dir;

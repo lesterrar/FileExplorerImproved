@@ -42,7 +42,7 @@ internal static class Archive
 
     /// Extracts a .zip into a new folder beside it (named after the archive) and returns that folder.
     /// Entries that would land outside that folder are refused.
-    public static string Unzip(string zipPath, string outDir)
+    public static string Unzip(string zipPath, string outDir, IProgress<int> progress = null, CancellationToken ct = default)
     {
         string stem = Path.GetFileNameWithoutExtension(zipPath);
         string dest = Path.Combine(outDir, stem);
@@ -53,14 +53,17 @@ internal static class Archive
         try
         {
             using var zip = ZipFile.OpenRead(zipPath);
+            int n = 0;
             foreach (var entry in zip.Entries)
             {
+                ct.ThrowIfCancellationRequested();
                 string target = Path.GetFullPath(Path.Combine(dest, entry.FullName));
                 if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"Unsafe path in the archive: {entry.FullName}");
                 if (entry.FullName.EndsWith('/')) { Directory.CreateDirectory(target); continue; }
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 entry.ExtractToFile(target, overwrite: false);
+                progress?.Report(++n);
             }
         }
         catch

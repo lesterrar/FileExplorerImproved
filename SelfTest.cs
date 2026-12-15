@@ -350,6 +350,19 @@ internal static class SelfTest
                     Check("pdf file to powerpoint (Office)", pz.Entries.Any(e => e.FullName.StartsWith("ppt/media/")) && pz.GetEntry("ppt/slides/slide2.xml") != null);
                 }
                 else Check("pdf file to powerpoint (PowerPoint not installed, skipped)", true);
+                // PDF tools: merge two 2-page PDFs into 4 pages, split a 2-page PDF into two 1-page PDFs.
+                string merged = Converter.MergePdfs(new List<string> { pdf[0], pdf[0] }, outDir, null, default);
+                string mergedText = System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(merged));
+                Check("merge two pdfs gives four pages", mergedText.StartsWith("%PDF") && mergedText.Contains("/Count 4"));
+                var split = Converter.SplitPdf(pdf[0], outDir, null, default);
+                Check("split a pdf gives one file per page", split.Count == 2 && split.All(f => System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(f)).Contains("/Count 1")));
+                if (Type.GetTypeFromProgID("Word.Application") != null)
+                {
+                    var (pdfWord, _) = Converter.Run(new List<string> { pdf[0] }, Converter.Target.Docx, outDir);
+                    using var wz = System.IO.Compression.ZipFile.OpenRead(pdfWord[0]);
+                    Check("pdf file to word (Office)", wz.GetEntry("word/document.xml") != null);
+                }
+                else Check("pdf file to word (Word not installed, skipped)", true);
                 var (pptxPng, _) = Converter.Run(new List<string> { pptx[0] }, Converter.Target.Png, outDir);
                 if (Type.GetTypeFromProgID("PowerPoint.Application") != null)
                     Check("pptx file to png (Office)", pptxPng.Count >= 1 && File.ReadAllBytes(pptxPng[0]).Take(4).SequenceEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47 }));
@@ -504,6 +517,13 @@ internal static class SelfTest
                 M("SetTheme", 0);
                 await Task.Delay(200);
                 Snap("ui-dark.png");
+                M("SetTheme", 1);
+                await Task.Delay(200);
+                Snap("ui-light.png");
+                M("SetTheme", 4);
+                await Task.Delay(200);
+                Snap("ui-high-contrast.png");
+                M("SetTheme", 0);
             });
 
             await Step("ftp browse and download", async () =>
@@ -629,6 +649,27 @@ internal static class SelfTest
                 Check("slide preview shows the text", slides.Contains("Slide 1") && slides.Contains("preview sentence two"), slides.Length > 80 ? slides[..80] : slides);
                 var (img, pages) = await DocPreview.PdfFirstPage(pdf[0], 400);
                 Check("pdf first page renders", img != null && img.PixelWidth > 0 && pages >= 1, $"pages={pages} width={img?.PixelWidth}");
+            });
+
+            await Step("folder tools and hotkeys", async () =>
+            {
+                string root = Path.Combine(Path.GetTempPath(), "fe-tools-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(Path.Combine(root, "sub"));
+                File.WriteAllText(Path.Combine(root, "a.txt"), "same content");
+                File.WriteAllText(Path.Combine(root, "sub", "copy.txt"), "same content");
+                File.WriteAllText(Path.Combine(root, "b.txt"), "different");
+
+                var groups = FolderTools.FindDuplicates(root, null, default);
+                Check("duplicates: one group of two identical files", groups.Count == 1 && groups[0].Count == 2, $"groups={groups.Count}");
+                long size = FolderTools.FolderSize(root, default);
+                Check("folder size adds every file", size == "same content".Length * 2 + "different".Length, $"size={size}");
+                string report = FolderTools.Compare(root, Path.Combine(root, "sub"));
+                Check("compare counts names on each side", report.Contains("Only in left (3)") && report.Contains("Only in right (1)"));
+                Directory.Delete(root, true);
+
+                Check("hotkey lookup finds the default copy shortcut", Hotkeys.Find(System.Windows.Input.Key.C, System.Windows.Input.ModifierKeys.Control) == "copy");
+                Check("hotkey describe shows Ctrl+Shift+N", Hotkeys.Describe(System.Windows.Input.Key.N, System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift) == "Ctrl+Shift+N");
+                await Task.CompletedTask;
             });
 
             Log.Add("SKIPPED (needs a person): rename dialog, delete confirmation, access-denied warning");

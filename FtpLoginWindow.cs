@@ -50,7 +50,7 @@ internal sealed class FtpLoginWindow : Window
         {
             if (Host.Length == 0)
             {
-                MessageBox.Show(this, "Enter a server address first.", Title, MessageBoxButton.OK, MessageBoxImage.Information);
+                ThemedDialog.Info(this, Title, "Enter a server address first.");
                 return;
             }
             DialogResult = true;

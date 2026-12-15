@@ -91,6 +91,24 @@ internal static class DocPreview
         return pages;
     }
 
+    /// Renders one page (0-based) of a PDF at the given width. Returns the page count with the image.
+    public static async Task<(BitmapImage Image, uint Pages)> PdfPage(string path, uint index, uint width)
+    {
+        var file = await StorageFile.GetFileFromPathAsync(path);
+        var pdf = await PdfDocument.LoadFromFileAsync(file);
+        using var page = pdf.GetPage(index);
+        using var stream = new InMemoryRandomAccessStream();
+        await page.RenderToStreamAsync(stream, new PdfPageRenderOptions { DestinationWidth = width });
+        stream.Seek(0);
+        var bmp = new BitmapImage();
+        bmp.BeginInit();
+        bmp.CacheOption = BitmapCacheOption.OnLoad;
+        bmp.StreamSource = stream.AsStream();
+        bmp.EndInit();
+        bmp.Freeze();
+        return (bmp, pdf.PageCount);
+    }
+
     /// Renders the first page of a PDF at the given width. Returns the page count with the image.
     public static async Task<(BitmapImage Image, uint Pages)> PdfFirstPage(string path, uint width)
     {

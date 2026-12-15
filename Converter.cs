@@ -63,7 +63,7 @@ internal static class Converter
         string ext = Path.GetExtension(path).ToLowerInvariant();
         if (IsImage(path)) return new[] { Target.Pdf, Target.Png, Target.Jpg, Target.Docx, Target.Pptx };
         if (IsText(path)) return new[] { Target.Pdf, Target.Docx, Target.Pptx };
-        if (ext == ".pdf") return new[] { Target.Png, Target.Jpg, Target.Pptx, Target.Txt }; // pictures: one per page
+        if (ext == ".pdf") return new[] { Target.Png, Target.Jpg, Target.Pptx, Target.Txt, Target.Docx }; // pictures: one per page
         if (ext == ".docx") return new[] { Target.Pdf, Target.Png, Target.Jpg, Target.Txt };
         if (ext == ".pptx") return new[] { Target.Pdf, Target.Png, Target.Jpg }; // pictures: one per slide
         return Array.Empty<Target>();
@@ -79,6 +79,7 @@ internal static class Converter
             if (target is Target.Png or Target.Jpg) return (sources.SelectMany(p => RenderPdf(p, target, outDir)).ToList(), 0);
             if (target == Target.Pptx) return (sources.Select(p => PdfToPptx(p, outDir)).ToList(), 0);
             if (target == Target.Txt) return (sources.Select(p => PdfToText(p, outDir)).ToList(), 0);
+            if (target == Target.Docx) return (sources.Select(p => PdfToWord(p, outDir)).ToList(), 0);
         }
         if (sources.Count > 0 && sources.All(p => Ext(p) is ".docx" or ".pptx"))
         {
@@ -240,6 +241,85 @@ internal static class Converter
         thread.Start();
         thread.Join();
         if (error != null) throw new IOException($"{appName} could not convert the file. {error.Message}", error);
+    }
+
+    // PDF to Word: Word opens the PDF as an editable document and saves it as .docx.
+    static string PdfToWord(string pdfPath, string outDir)
+    {
+        string docx = Unique(outDir, Path.GetFileNameWithoutExtension(pdfPath) + ".docx");
+        RunOffice("Word.Application", "Microsoft Word", app =>
+        {
+            app.Visible = false;
+            app.DisplayAlerts = 0;
+            dynamic doc = app.Documents.Open(pdfPath, ReadOnly: true, AddToRecentFiles: false, ConfirmConversions: false);
+            doc.SaveAs2(docx, 16); // wdFormatXMLDocument
+            doc.Close(false);
+        });
+        return docx;
+    }
+
+    // Renders every page of a PDF to PNG files in tmp and returns their paths. Runs on a worker thread.
+    static List<string> PagePngs(string pdf, string tmp, CancellationToken ct)
+    {
+        var pages = Task.Run(() => DocPreview.PdfPages(pdf, 1600)).GetAwaiter().GetResult();
+        var files = new List<string>();
+        foreach (var bytes in pages)
+        {
+            ct.ThrowIfCancellationRequested();
+            string f = Path.Combine(tmp, Guid.NewGuid().ToString("N") + ".png"); // unique, so pages of several PDFs never clash
+            File.WriteAllBytes(f, bytes);
+            files.Add(f);
+        }
+        return files;
+    }
+
+    /// Merges PDFs in order into one new PDF. Pages are kept as pictures, so text is not selectable in the result.
+    public static string MergePdfs(IReadOnlyList<string> pdfs, string outDir, IProgress<int> progress, CancellationToken ct)
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), "fe-merge-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            var pngs = new List<string>();
+            foreach (var pdf in pdfs)
+            {
+                pngs.AddRange(PagePngs(pdf, tmp, ct));
+                progress?.Report(pngs.Count);
+            }
+            string outPdf = Unique(outDir, pdfs.Count == 1 ? Path.GetFileNameWithoutExtension(pdfs[0]) + " - merged.pdf" : "Merged.pdf");
+            ct.ThrowIfCancellationRequested();
+            PdfWriter.Save(pngs, outPdf);
+            return outPdf;
+        }
+        finally { try { Directory.Delete(tmp, true); } catch (IOException) { } }
+    }
+
+    /// Writes each page of one PDF to its own PDF. Pages are kept as pictures. A cancel removes the files already written.
+    public static List<string> SplitPdf(string pdf, string outDir, IProgress<int> progress, CancellationToken ct)
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), "fe-split-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        var created = new List<string>();
+        try
+        {
+            var pngs = PagePngs(pdf, tmp, ct);
+            string stem = Path.GetFileNameWithoutExtension(pdf);
+            for (int i = 0; i < pngs.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                string outPdf = Unique(outDir, $"{stem} - page {i + 1}.pdf");
+                PdfWriter.Save(new[] { pngs[i] }, outPdf);
+                created.Add(outPdf);
+                progress?.Report(i + 1);
+            }
+            return created;
+        }
+        catch (OperationCanceledException)
+        {
+            foreach (var f in created) { try { File.Delete(f); } catch (IOException) { } }
+            throw;
+        }
+        finally { try { Directory.Delete(tmp, true); } catch (IOException) { } }
     }
 
     // PDF to text: Word opens the PDF as an editable document and saves it as plain text.

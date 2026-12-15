@@ -57,9 +57,23 @@ To run the self-test, which opens the real window and runs checks, use `FileExpI
 
 **Themes and accessibility**
 - Dark, Light, HUD, Sunset and High contrast. The chosen theme is remembered in `%APPDATA%\FileExpImproved\theme.txt`.
-- Keyboard shortcuts for every main action.
+- Keyboard shortcuts for every main action, editable from F1.
+- Text size (100% to 175%) in the action wheel, remembered between sessions.
+
+**More tools**
+- Batch rename with a pattern such as `photo_{n}`.
+- Find duplicate files by content (size, then SHA-256), and recycle the extra copies.
+- Compare this folder with another one.
+- Merge several PDFs, or split a PDF into one file per page (pages are kept as pictures).
+- PDF to Word (needs Microsoft Word installed).
+- Preview: previous and next page for PDFs, zoom and rotate for pictures and PDF pages, and play, pause and stop for audio and video.
+- Folder sizes are worked out in the background.
 
 ## Keyboard shortcuts
+
+Press F1 to see every shortcut. You can change any of them there: press Change, then the new keys. Changes are saved in `%APPDATA%\FileExpImproved\hotkeys.txt`. Esc and holding Q (action wheel) are fixed.
+
+Default shortcuts:
 
 | Key | Action |
 | --- | --- |
@@ -79,7 +93,8 @@ To run the self-test, which opens the real window and runs checks, use `FileExpI
 
 ## Known limits
 
-- Undo for file operations is not built yet.
+- Undo covers rename, copy, move, delete, zip, unzip, merge and split, but not a copy that overwrote a file, or an operation cancelled part way.
+- Share is not in the right-click menu.
 - Blocked folders are not opened, and raw NTFS access is not used.
 - Share, Quick access pinning and the entries that other programs add to the Windows menu are not in the right-click menu.
 - SMB and UNC network shares with their own credentials are not handled.
